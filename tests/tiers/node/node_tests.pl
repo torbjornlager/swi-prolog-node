@@ -1324,6 +1324,57 @@ test(node_info_route_omits_unconfigured_description, fail) :-
             get_dict(description, JSON, _)
         )).
 
+test(node_info_route_announces_discovery_opt_in_and_location,
+     true((Hubs == ["https://n0.elfenbenstornet.se", "https://hub.example.org/web"],
+           Loc == json{lat: -27.47, lng:153.03, place:"Brisbane, Australia"}))) :-
+    with_node_server_options(
+        [ discovery_hubs(['https://n0.elfenbenstornet.se/', " https://hub.example.org/web "]),
+          location(-27.47, 153.03, "  Brisbane, Australia ")
+        ],
+        URI,
+        (
+            format(atom(NodeInfoURL), '~w/node_info', [URI]),
+            read_json_answer(NodeInfoURL, JSON),
+            Hubs = JSON.get(discovery_hubs),
+            Loc0 = JSON.get(location),
+            dict_pairs(Loc0, _, Pairs), dict_pairs(Loc, json, Pairs)
+        )).
+
+test(node_info_route_omits_unconfigured_discovery_fields,
+     true(Missing == [discovery_hubs, location])) :-
+    with_node_server(URI,
+        (
+            format(atom(NodeInfoURL), '~w/node_info', [URI]),
+            read_json_answer(NodeInfoURL, JSON),
+            findall(K, ( member(K, [discovery_hubs, location]), \+ get_dict(K, JSON, _) ), Missing)
+        )).
+
+test(node_discovery_hubs_are_deduplicated, true(Hubs == ["https://a.example"])) :-
+    node:extract_discovery_hubs([discovery_hubs(["https://a.example", "https://a.example/"])], Hubs, _).
+
+test(node_rejects_non_http_discovery_hub,
+     error(domain_error(discovery_hub_url, _))) :-
+    node:extract_discovery_hubs([discovery_hubs(["ftp://hub.example"])], _, _).
+
+test(node_rejects_discovery_hub_with_query,
+     error(domain_error(discovery_hub_url, _))) :-
+    node:extract_discovery_hubs([discovery_hubs(["https://hub.example/?x=1"])], _, _).
+
+test(node_rejects_too_many_discovery_hubs,
+     error(domain_error(discovery_hubs, _))) :-
+    numlist(1, 9, Ns),
+    maplist([N, U]>>format(string(U), "https://h~w.example", [N]), Ns, Us),
+    node:extract_discovery_hubs([discovery_hubs(Us)], _, _).
+
+test(node_rejects_out_of_range_location,
+     error(domain_error(node_location, _))) :-
+    node:extract_node_location([location(91, 0, "Nowhere")], _, _).
+
+test(node_rejects_overlong_location_place,
+     error(domain_error(node_location, _))) :-
+    length(Codes, 81), maplist(=(0'x), Codes), string_codes(Long, Codes),
+    node:extract_node_location([location(0, 0, Long)], _, _).
+
 test(node_rejects_overlong_description,
      error(domain_error(node_description, _))) :-
     length(Codes, 161), maplist(=(0'x), Codes),

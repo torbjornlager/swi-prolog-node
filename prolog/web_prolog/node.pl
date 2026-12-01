@@ -940,6 +940,8 @@ isobase_event(Principal, GoalAtom, TemplateAtom0, Offset, Limit, Format, LoadTex
 %     - max_admin_json_bytes(+Bytes)
 %     - tutorial_sections(+Sections)  % names of the tutorial sections shown by this node
 %     - description(+Text)            % one-line self-description in /node_info
+%     - discovery_hubs(+Urls)         % hubs this node asks to be listed by (/node_info)
+%     - location(+Lat, +Lng, +Place)  % where the node runs (/node_info)
 %     - rate_window_seconds(+Seconds)
 %     - max_call_requests_per_window(+Count)
 %     - max_session_spawns_per_window(+Count)
@@ -982,7 +984,9 @@ node(Port, Options0) :-
     extract_plain_option(max_interaction_log_backups, 5, Options4c, MaxLogBackups, Options),
     extract_plain_option(ws_allowed_origins, [], Options, WSAllowedOrigins0, Options5a),
     extract_tutorial_sections(Options5a, TutorialSections, Options5b),
-    extract_node_description(Options5b, Description, Options5),
+    extract_node_description(Options5b, Description, Options5c),
+    extract_discovery_hubs(Options5c, DiscoveryHubs, Options5d),
+    extract_node_location(Options5d, Location, Options5),
     node_options(Options5, SharedDB, SandboxMode, Profile, AuthMode,
                  DevPrincipal0, DevCapabilities0, PrincipalPolicies0,
                  Timeout0, CacheSize0, MaxInflightCalls0,
@@ -1083,6 +1087,8 @@ node(Port, Options0) :-
         max_interaction_log_backups:MaxLogBackups,
         tutorial_sections:TutorialSections,
         description:Description,
+        discovery_hubs:DiscoveryHubs,
+        location:Location,
         started_at:StartedAt,
         dev_principal:DevPrincipal,
         dev_capabilities:DevCapabilities,
@@ -1659,9 +1665,26 @@ node_info_page_1(Request) :-
         tutorial_sections:TutorialSections,
         admission:Admission
     },
+    node_info_discovery(Discovery),
     (   Description == ""
-    ->  reply_json(Info)
-    ;   reply_json(Info.put(description, Description))
+    ->  Info1 = Info
+    ;   Info1 = Info.put(description, Description)
+    ),
+    reply_json(Info1.put(Discovery)).
+
+%!  node_info_discovery(-Fields:dict) is det.
+%
+%   The discovery opt-in (`discovery_hubs`) and `location`, each only
+%   when the owner configured it.  A discovery hub lists a node only if
+%   its /node_info names that hub (discovery hub plan §5.1).
+node_info_discovery(Fields) :-
+    (   current_node_value(discovery_hubs, Hubs), Hubs \== []
+    ->  F0 = json{discovery_hubs:Hubs}
+    ;   F0 = json{}
+    ),
+    (   current_node_value(location, loc(Lat, Lng, Place))
+    ->  Fields = F0.put(location, json{lat:Lat, lng:Lng, place:Place})
+    ;   Fields = F0
     ).
 
 %!  node_info_engine(-Implementation:string, -Version:string) is det.
@@ -2469,6 +2492,69 @@ extract_tutorial_sections(Options0, Sections, Options) :-
     ).
 
 is_tutorial_sections_option(tutorial_sections(_)).
+
+%!  extract_discovery_hubs(+Options0, -Hubs:list(string), -Options) is det.
+%
+%   The discovery hubs this node asks to be listed by, advertised in
+%   /node_info as `discovery_hubs`.  Each is an http(s) base URL, kept
+%   without a trailing slash; at most 8.  Absent ⇒ [] (not opted in).
+extract_discovery_hubs(Options0, Hubs, Options) :-
+    (   select(discovery_hubs(Raw), Options0, Options)
+    ->  must_be(list, Raw),
+        length(Raw, N),
+        (   N =< 8
+        ->  true
+        ;   throw(error(domain_error(discovery_hubs, Raw),
+                        context(node:extract_discovery_hubs/3,
+                                'at most 8 discovery hubs')))
+        ),
+        maplist(discovery_hub_url, Raw, Hubs0),
+        list_to_set(Hubs0, Hubs)
+    ;   Hubs = [],
+        Options = Options0
+    ).
+
+discovery_hub_url(Raw, Url) :-
+    must_be(text, Raw),
+    text_to_string(Raw, Text0),
+    split_string(Text0, "", " \t\r\n", [Text1]),
+    (   string_concat(Text, "/", Text1) -> true ; Text = Text1 ),
+    string_length(Text, Length),
+    (   Length =< 300,
+        catch(uri_components(Text, uri_components(Scheme, Authority, _, Query, Fragment)), _, fail),
+        memberchk(Scheme, [http, https]),
+        atomic(Authority), Authority \== '',
+        var(Query), var(Fragment)
+    ->  Url = Text
+    ;   throw(error(domain_error(discovery_hub_url, Raw),
+                    context(node:extract_discovery_hubs/3,
+                            'a discovery hub is an http(s) base URL')))
+    ).
+
+%!  extract_node_location(+Options0, -Location, -Options) is det.
+%
+%   Where the node runs, advertised in /node_info as `location`
+%   ({lat, lng, place}) so directories can place it on a map.  Lat in
+%   [-90, 90], Lng in [-180, 180], Place at most 80 characters.  Absent ⇒
+%   `none`.
+extract_node_location(Options0, Location, Options) :-
+    (   select(location(Lat, Lng, Place0), Options0, Options)
+    ->  (   number(Lat), Lat >= -90, Lat =< 90,
+            number(Lng), Lng >= -180, Lng =< 180,
+            location_place_text(Place0),
+            text_to_string(Place0, Place1),
+            split_string(Place1, "", " \t\r\n", [Place]),
+            string_length(Place, PL), PL =< 80
+        ->  Location = loc(Lat, Lng, Place)
+        ;   throw(error(domain_error(node_location, location(Lat, Lng, Place0)),
+                        context(node:extract_node_location/3,
+                                'latitude in [-90,90], longitude in [-180,180], place at most 80 characters')))
+        )
+    ;   Location = none,
+        Options = Options0
+    ).
+
+location_place_text(X) :- ( atom(X) ; string(X) ), !.
 
 %!  extract_node_description(+Options0, -Description, -Options) is det.
 %
