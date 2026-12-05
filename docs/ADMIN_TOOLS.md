@@ -69,9 +69,10 @@ Legacy config values `on`, `demo`, and `strict` are still accepted and normalize
 Maximum time an HTTP execution request waits for its next result. For a
 stateless `/call`, expiry returns `error(timeout)` and retires the ephemeral
 computation. For an ISOTOPE session endpoint, expiry returns a non-destructive
-`timeout` event without aborting the goal or terminating the session. Clients
-can request shorter waits; the effective timeout is the **minimum** of the
-requested and owner values.
+`timeout` event without aborting the goal or terminating the session; the
+client polls again or aborts, and the session refuses another call until then.
+Clients can request shorter waits; the effective timeout is the **minimum** of
+the requested and owner values.
 
 - Default: 1 second
 - Typical range: 1–30 seconds

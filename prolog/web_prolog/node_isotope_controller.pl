@@ -25,6 +25,7 @@ Build endpoint events and parse shared ISOTOPE wait-request parameters.
     isotope_session_queue/2,
     ensure_isotope_ready/3,
     wait_for_session_event/5,
+    start_isotope_call/3,
     load_text_into_session/2,
     read_response_input/5,
     with_isotope_session_public_execution_profile/2
@@ -151,8 +152,9 @@ isotope_call_event(Pid, EffectiveProfile, GoalAtom0, TemplateAtom0, Offset, Limi
                               once(Once), target(Queue)], CallOptions),
         node:effective_timeout(RequestedTimeout, Timeout),
         wait_for_session_event(Pid, Queue, Timeout,
-            with_isotope_session_public_execution_profile(
-                Pid, toplevel_call(Pid, Goal, CallOptions)), Event)
+            start_isotope_call(Pid, Queue,
+                with_isotope_session_public_execution_profile(
+                    Pid, toplevel_call(Pid, Goal, CallOptions))), Event)
     ;   Event = error(Pid, load_text_error(LoadError))
     ),
     capture_answer_bindings(Event).

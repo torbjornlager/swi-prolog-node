@@ -190,6 +190,10 @@ the actor executes a goal in state **s2**; expiry reports
 only while the actor waits in **s1** or **s3**; expiry ends the actor normally.
 For PTCP session endpoints, the HTTP `timeout` parameter merely bounds how long
 a call or poll request waits for the next queued event and is non-destructive.
+A `/toplevel_call` is refused as `busy_isotope_session` until the previous goal
+has produced its final event: the client keeps polling or aborts it. Events of
+a finished goal that no client polled are discarded when the next call is
+admitted, so every call is answered by its own events.
 
 When editor source changes, the portal first spawns and validates the
 replacement session, switches subsequent calls to its pid, and only then

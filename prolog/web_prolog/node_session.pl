@@ -16,6 +16,7 @@
     ensure_isotope_ready/3,
     wait_for_session_event/4,
     wait_for_session_event/5,
+    start_isotope_call/3,
     abort_isotope_session/4,
     read_response_input/5,
     clear_isotope_prompt/1,
@@ -60,9 +61,11 @@ Session lifecycle and queue/message normalization for node ISOTOPE endpoints.
 :- dynamic isotope_pending_prompt/2.
 :- dynamic isotope_event_waiter/2.
 :- dynamic isotope_abort_waiter/2.
+:- dynamic isotope_call_running/1.
 
 :- meta_predicate with_isotope_session_public_execution_profile(+, 0).
 :- meta_predicate wait_for_session_event(+, +, +, 0, -).
+:- meta_predicate start_isotope_call(+, +, 0).
 
 :- multifile actors:hook_stop/1.
 :- multifile actors:hook_prompt_relay/1.
@@ -291,6 +294,7 @@ reset_isotope_session(SessionPid) :-
                remember_ended_session(SessionPid, OwnerId))),
     retractall(isotope_session_trace(SessionPid)),
     retractall(isotope_ready(SessionPid)),
+    with_mutex(isotope_event_waiters, retractall(isotope_call_running(SessionPid))),
     clear_isotope_prompt(SessionPid),
     forget_isotope_session_owner(SessionPid),
     clear_session_bindings(SessionPid),
@@ -421,10 +425,78 @@ wait_for_isotope_message(SessionPid, Queue, Token, Deadline, Event) :-
             ( Interrupted == Token -> Event = abort(SessionPid)
             ; wait_for_isotope_message(SessionPid, Queue, Token, Deadline, Event)
             )
-        ; session_message_event(SessionPid, Message, Event)
+        ; session_message_event(SessionPid, Message, Event),
+          note_isotope_event(SessionPid, Event)
         )
     ;   Event = timeout(SessionPid)
     ).
+
+
+%!  start_isotope_call(+Pid, +Queue, :Send) is det.
+%
+%   Admit one HTTP `/toplevel_call` and run Send, which passes the goal to
+%   the toplevel. A wait timeout leaves a goal running (see
+%   wait_for_session_event/5), and a toplevel in state **s2** would only
+%   hold a new call in its mailbox: it would run after the earlier goal and
+%   its events would answer some later request. A call is therefore refused
+%   until the earlier goal has produced its final event; the client polls
+%   for it or aborts the goal. Events of a finished goal that no client
+%   polled are discarded on admission, so that this call waits for its own.
+start_isotope_call(Pid0, Queue, Send) :-
+    session_pid_key(Pid0, Pid),
+    with_mutex(isotope_event_waiters, admit_isotope_call(Pid, Queue)),
+    catch(Send, Error,
+          ( with_mutex(isotope_event_waiters,
+                       retractall(isotope_call_running(Pid))),
+            throw(Error) )).
+
+admit_isotope_call(Pid, Queue) :-
+    (   isotope_call_running(Pid),
+        \+ queued_final_message(Queue)
+    ->  throw(error(permission_error(call, busy_isotope_session, Pid),
+                    context(node:toplevel_call/3,
+                            'the previous goal is still running; poll for its events or abort it')))
+    ;   discard_finished_goal_messages(Queue),
+        retractall(isotope_call_running(Pid)),
+        assertz(isotope_call_running(Pid))
+    ).
+
+% A queue retired by Halt counts as finished: the wait then reports the end.
+queued_final_message(Queue) :-
+    final_session_message(Message),
+    catch(thread_peek_message(Queue, Message), _, true),
+    !.
+
+final_session_message(success(_, _, _)).
+final_session_message(failure(_)).
+final_session_message(error(_, _)).
+final_session_message(abort(_)).
+final_session_message('$abort_goal').
+final_session_message(down(_, _, _)).
+
+% A queued `down` still reports the end of the session to the next reader.
+discard_finished_goal_messages(Queue) :-
+    drain_session_queue(Queue, Messages),
+    forall(( member(Message, Messages), Message = down(_, _, _) ),
+           thread_send_message(Queue, Message)).
+
+drain_session_queue(Queue, [Message|Messages]) :-
+    catch(thread_get_message(Queue, Message, [timeout(0)]), _, fail),
+    !,
+    drain_session_queue(Queue, Messages).
+drain_session_queue(_, []).
+
+note_isotope_event(Pid, Event) :-
+    (   final_session_event(Event)
+    ->  with_mutex(isotope_event_waiters, retractall(isotope_call_running(Pid)))
+    ;   true
+    ).
+
+final_session_event(success(_, _, _)).
+final_session_event(failure(_)).
+final_session_event(error(_, _)).
+final_session_event(abort(_)).
+final_session_event(down(_, _, _)).
 
 abort_isotope_session(Pid0, Queue, Timeout, Event) :-
     session_pid_key(Pid0, Pid),
@@ -458,6 +530,7 @@ publish_isotope_abort(Pid, Queue, AckQueue) :-
     clear_isotope_prompt(Pid),
     with_mutex(isotope_event_waiters,
         ( discard_isotope_messages(Queue),
+          retractall(isotope_call_running(Pid)),
           ( isotope_event_waiter(Pid, Token) ->
               catch(thread_send_message(Queue, '$isotope_interrupted'(Token)), _, true)
           ; true

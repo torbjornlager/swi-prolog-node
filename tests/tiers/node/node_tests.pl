@@ -639,6 +639,26 @@ isotope_call_url(BaseURI, Pid, GoalAtom, LoadText, URL) :-
       | Parts
     ]).
 
+isotope_test_spawn(URI, Pid) :-
+    format(atom(SpawnURL), '~w/toplevel_spawn', [URI]),
+    read_json_post(SpawnURL, _{options:"[]"}, SpawnJSON),
+    Pid = SpawnJSON.pid.
+
+% Short HTTP waits keep the busy-session tests fast; a wait timeout is
+% non-destructive, so it never decides what the session does next.
+isotope_test_call(URI, Pid, GoalAtom, JSON) :-
+    parse_url(URI, Parts),
+    parse_url(URL, [ path('/toplevel_call'),
+                     search([pid=Pid, goal=GoalAtom, limit=1, timeout='0.3',
+                             format=json])
+                   | Parts ]),
+    read_json_answer(URL, JSON).
+
+isotope_test_poll(URI, Pid, JSON) :-
+    format(atom(URL), '~w/toplevel_poll?pid=~w&timeout=0.3&format=json',
+           [URI, Pid]),
+    read_json_answer(URL, JSON).
+
 call_url(BaseURI, GoalAtom, TemplateAtom, Offset, Limit, LoadText, Timeout, URL) :-
     call_url(BaseURI, GoalAtom, TemplateAtom, Offset, Limit, LoadText, Timeout,
              false, URL).
@@ -6101,6 +6121,77 @@ test(isotope_wait_timeout_does_not_abort_running_goal,
                 read_json_answer(PollURL, SecondJSON),
                 SecondType = SecondJSON.type,
                 SecondPID = SecondJSON.pid
+            ),
+            catch(kill_isotope_session(Pid), _, true)
+        )).
+
+%  A call sent while an earlier goal still runs must not wait in the actor
+%  mailbox: it would run after the goal ends and its events would answer
+%  some later request. The node refuses it; Abort makes the session usable.
+test(isotope_call_to_running_session_is_refused_not_queued,
+     true((LoopType == "timeout",
+           BusyType == "error", BusyPID == Pid,
+           sub_string(BusyData, _, _, _, "busy_isotope_session"),
+           AbortType == "abort",
+           AfterType == "success", AfterData = [AfterRow],
+           get_dict('X', AfterRow, "two"),
+           PollType == "timeout"))) :-
+    with_node_server_options([time_limit(30), idle_limit(30), timeout(1)], URI,
+        setup_call_cleanup(
+            isotope_test_spawn(URI, Pid),
+            (
+                isotope_test_call(URI, Pid, 'repeat,fail', LoopJSON),
+                LoopType = LoopJSON.type,
+                isotope_test_call(URI, Pid, 'X=one', BusyJSON),
+                BusyType = BusyJSON.type,
+                BusyPID = BusyJSON.pid,
+                ( get_dict(data, BusyJSON, BusyData) -> true ; BusyData = "" ),
+                format(atom(AbortURL), '~w/toplevel_abort?pid=~w&format=json',
+                       [URI, Pid]),
+                read_json_answer(AbortURL, AbortJSON),
+                AbortType = AbortJSON.type,
+                isotope_test_call(URI, Pid, 'X=two', AfterJSON),
+                AfterType = AfterJSON.type,
+                AfterData = AfterJSON.data,
+                isotope_test_poll(URI, Pid, PollJSON),
+                PollType = PollJSON.type
+            ),
+            catch(kill_isotope_session(Pid), _, true)
+        )).
+
+%  When the earlier goal has finished but its last events were never
+%  polled, they belong to that goal and must not answer the next call.
+test(isotope_call_after_unpolled_time_limit_gets_its_own_answer,
+     true((LoopType == "timeout",
+           AfterType == "success", AfterData = [AfterRow],
+           get_dict('X', AfterRow, "two")))) :-
+    with_node_server_options([time_limit(0.6), idle_limit(30), timeout(1)], URI,
+        setup_call_cleanup(
+            isotope_test_spawn(URI, Pid),
+            (
+                isotope_test_call(URI, Pid, 'repeat,fail', LoopJSON),
+                LoopType = LoopJSON.type,
+                sleep(0.9),
+                isotope_test_call(URI, Pid, 'X=two', AfterJSON),
+                AfterType = AfterJSON.type,
+                AfterData = AfterJSON.data
+            ),
+            catch(kill_isotope_session(Pid), _, true)
+        )).
+
+test(isotope_call_after_unpolled_output_gets_its_own_answer,
+     true((OutputType == "output",
+           AfterType == "success", AfterData = [AfterRow],
+           get_dict('X', AfterRow, "two")))) :-
+    with_node_server_options([time_limit(30), idle_limit(30), timeout(1)], URI,
+        setup_call_cleanup(
+            isotope_test_spawn(URI, Pid),
+            (
+                isotope_test_call(URI, Pid, 'writeln(hello)', OutputJSON),
+                OutputType = OutputJSON.type,
+                isotope_test_call(URI, Pid, 'X=two', AfterJSON),
+                AfterType = AfterJSON.type,
+                AfterData = AfterJSON.data
             ),
             catch(kill_isotope_session(Pid), _, true)
         )).
