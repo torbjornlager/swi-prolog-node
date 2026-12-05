@@ -9,6 +9,8 @@
      write_canonical/1,
      format/1,
      format/2,
+     format/3,
+     print_message/2,
      read/1,
      time/1,
      listing/0,
@@ -28,6 +30,8 @@ prelude remains available through the internal `isolation_io(generated)` spawn
 option as a compatibility and benchmarking path.
 */
 
+:- use_module(format_guard, []).
+
 :- redefine_system_predicate(nl).
 :- redefine_system_predicate(write(_)).
 :- redefine_system_predicate(writeq(_)).
@@ -38,6 +42,8 @@ option as a compatibility and benchmarking path.
 :- redefine_system_predicate(write_canonical(_)).
 :- redefine_system_predicate(format(_)).
 :- redefine_system_predicate(format(_,_)).
+:- redefine_system_predicate(format(_,_,_)).
+:- redefine_system_predicate(print_message(_,_)).
 :- redefine_system_predicate(read(_)).
 :- redefine_system_predicate(time(_)).
 :- redefine_system_predicate(listing).
@@ -57,6 +63,7 @@ writeq(Term) :-
     actors:terminal_output(String, [source(io)]).
 
 write_term(Term, Options) :-
+    format_guard:check_write_options(Options, strict),
     system:format(string(String), '~W', [Term, Options]),
     actors:terminal_output(String, [source(io)]).
 
@@ -89,80 +96,32 @@ write_canonical(Term) :-
     actors:terminal_output(String, [source(io)]).
 
 format(Format) :-
-    reject_format_call_specifier(Format),
+    format_guard:check_format(Format, [], strict),
     system:format(string(String), Format, []),
     actors:terminal_output(String, [source(io)]).
 
 format(Format, Args) :-
-    reject_format_call_specifier(Format),
+    format_guard:check_format(Format, Args, strict),
     system:format(string(String), Format, Args),
     actors:terminal_output(String, [source(io)]).
+
+%   format/3 keeps its output argument; only the format string and the
+%   arguments are checked. Which outputs an actor may use is a sandbox
+%   policy decided elsewhere.
+format(Output, Format, Args) :-
+    format_guard:check_format(Format, Args, strict),
+    system:format(Output, Format, Args).
+
+print_message(Kind, Message) :-
+    format_guard:check_message(Message, strict),
+    system:print_message(Kind, Message).
 
 read(Term) :-
     actors:input('|:', Term).
 
+%   Kept for callers and tests that check a format string on its own.
 reject_format_call_specifier(Format) :-
-    format_to_atom_safe(Format, Atom),
-    (   format_has_call_specifier(Atom)
-    ->  throw(error(permission_error(use, format_specifier, '~@'),
-                    context(format/2,
-                            'the ~@ format specifier is disabled for security')))
-    ;   true
-    ).
-
-format_to_atom_safe(Format, Atom) :-
-    (   atom(Format)
-    ->  Atom = Format
-    ;   string(Format)
-    ->  atom_string(Atom, Format)
-    ;   is_list(Format)
-    ->  ( catch(atom_codes(Atom, Format), _, fail) -> true
-        ; catch(atom_chars(Atom, Format), _, Atom = '')
-        )
-    ;   Atom = ''
-    ).
-
-format_has_call_specifier(Format) :-
-    atom_codes(Format, Codes),
-    format_codes_have_call_specifier(Codes).
-
-format_codes_have_call_specifier([]) :-
-    fail.
-format_codes_have_call_specifier([0'~|Codes]) :-
-    (   format_directive(Codes, Action, Rest)
-    ->  !,
-        (   Action =:= 0'@
-        ;   format_codes_have_call_specifier(Rest)
-        )
-    ;   format_codes_have_call_specifier(Codes)
-    ).
-format_codes_have_call_specifier([_|Codes]) :-
-    format_codes_have_call_specifier(Codes).
-
-format_directive(Codes0, Action, Rest) :-
-    skip_format_numeric_argument(Codes0, Codes1),
-    skip_format_colon(Codes1, Codes2),
-    Codes2 = [Action|Rest].
-
-skip_format_numeric_argument([Code|Codes], Rest) :-
-    code_type(Code, digit),
-    !,
-    skip_format_digits(Codes, Rest).
-skip_format_numeric_argument([0'*|Codes], Codes) :-
-    !.
-skip_format_numeric_argument([96, _Character|Codes], Codes) :-
-    !.
-skip_format_numeric_argument(Codes, Codes).
-
-skip_format_digits([Code|Codes], Rest) :-
-    code_type(Code, digit),
-    !,
-    skip_format_digits(Codes, Rest).
-skip_format_digits(Codes, Codes).
-
-skip_format_colon([0':|Codes], Codes) :-
-    !.
-skip_format_colon(Codes, Codes).
+    format_guard:check_format(Format, [], lenient).
 
 time(Goal) :-
     system:call_time(Goal, Time, Result),

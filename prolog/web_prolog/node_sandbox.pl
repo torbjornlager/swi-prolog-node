@@ -38,6 +38,12 @@ execution paths.
 :- use_module(library(uri)).
 
 :- use_module(goal_walker, [walk_goal/2]).
+:- use_module(format_guard, [
+    check_format/3,
+    check_write_options/2,
+    check_message/2,
+    check_message_lines/2
+]).
 :- use_module(rpc, [text_to_string/2]).
 :- use_module(isolation, [prepare_actor_module/3]).
 :- use_module(node_runtime_state, [current_node_value/2]).
@@ -684,6 +690,7 @@ sandbox_check(Mode, Profile, Module, Goal) :-
         % an unqualified closure (for example node:call(cache(...))).
         (Mode==blacklist,Module==node
         ->reject_forbidden_qualified_goal(Profile,node,Goal);true),
+        reject_code_running_output(Goal),
         (   sandbox_check_unqualified_(Mode, Goal, Profile, Module)
         ->  true
         ;   sandbox_forbidden_goal(Mode, Module, Goal, Category)
@@ -747,9 +754,8 @@ sandbox_check_actor_(with_io_target(_Target, Goal), Profile, Module) :-
 
 sandbox_check_unqualified_(blacklist, clause(Head, Body), _Profile, Module) :-
     allow_application_clause_goal(Module, Head, Body).
-sandbox_check_unqualified_(blacklist, format(Sink, Format, _Args), _Profile, _Module) :-
-    format_memory_sink(Sink),
-    reject_format_call_specifier(Format).
+sandbox_check_unqualified_(blacklist, format(Sink, _Format, _Args), _Profile, _Module) :-
+    format_memory_sink(Sink).      % format and arguments: reject_code_running_output/1
 sandbox_check_unqualified_(blacklist, assert(Clause), Profile, Module) :-
     precheck_dynamic_clause_term(Profile, Module, Clause).
 sandbox_check_unqualified_(blacklist, assert(Clause, _Ref), Profile, Module) :-
@@ -908,6 +914,8 @@ blacklisted_goal_pattern(char_conversion(_, _), parser_state).
 blacklisted_goal_pattern(op(_, _, _), parser_state).
 blacklisted_goal_pattern(halt, runtime_state).
 blacklisted_goal_pattern(halt(_), runtime_state).
+%  format_predicate/2 installs a format directive for the whole process.
+blacklisted_goal_pattern(format_predicate(_, _), runtime_state).
 blacklisted_goal_pattern(nb_setval(_, _), stateful_term_storage).
 blacklisted_goal_pattern(b_setval(_, _), stateful_term_storage).
 blacklisted_goal_pattern(nb_getval(_, _), stateful_term_storage).
@@ -1023,39 +1031,53 @@ format_memory_sink(string(_)).
 format_memory_sink(codes(_)).
 format_memory_sink(chars(_)).
 
-%!  reject_format_call_specifier(+Format) is det.
+%!  reject_code_running_output(+Goal) is det.
 %
-%   Throws a permission error if Format contains the ~@ specifier,
-%   which calls arbitrary goals from the argument list, bypassing
-%   the sandbox.
+%   Throws if Goal is an output call whose format string or write options
+%   could run a goal: the `~@` directive, or `portray_goal(G)` reached
+%   through `~W` or a write-option list (see format_guard).  Runs in every
+%   sandbox mode: library(sandbox) in older SWI-Prolog releases does not
+%   inspect `~W` options.
+%
+%   The checks are lenient (unbound parts pass) only where the actor I/O
+%   template and generated prelude repeat them strictly at run time:
+%   format/1,2,3, write_term/2 and print_message/2.  The remaining
+%   predicates have no run-time wrapper, so their checks are strict.
 
-reject_format_call_specifier(Format) :-
-    format_to_atom_safe(Format, Atom),
-    (   sub_atom(Atom, _, 2, _, '~@')
-    ->  throw(error(permission_error(use, format_specifier, '~@'),
-                    context(format/2,
-                            'the ~@ format specifier is disabled for security')))
+reject_code_running_output(Goal) :-
+    (   output_goal_check(Goal, Check)
+    ->  call(Check)
     ;   true
     ).
 
-%!  format_to_atom_safe(+Format, -Atom) is det.
-%
-%   Normalises a format argument (atom, string, or code list) to an
-%   atom so that sub_atom/5 can scan it for dangerous specifiers.
-%   Returns '' for unrecognised types so the check is conservatively
-%   passed (the underlying format/3 will error on bad types anyway).
+output_goal_check(format(Format), check_format(Format, [], lenient)).
+output_goal_check(format(Format, Args), check_format(Format, Args, lenient)).
+output_goal_check(format(_, Format, Args), check_format(Format, Args, lenient)).
+output_goal_check(write_term(_, Options), check_write_options(Options, lenient)).
+output_goal_check(print_message(_, Message), check_message(Message, lenient)).
+output_goal_check(write_term(_, _, Options), check_write_options(Options, strict)).
+output_goal_check(write_length(_, _, Options), check_write_options(Options, strict)).
+output_goal_check(sformat(_, Format), check_format(Format, [], strict)).
+output_goal_check(sformat(_, Format, Args), check_format(Format, Args, strict)).
+output_goal_check(debug(_, Format, Args), check_format(Format, Args, strict)).
+output_goal_check(message_to_codes(Message, _, _), check_message(Message, strict)).
+output_goal_check(print_message_lines(_, Prefix, Lines),
+                  ( check_message_prefix(Prefix), check_message_lines(Lines, strict) )).
 
-format_to_atom_safe(Format, Atom) :-
-    (   atom(Format)
-    ->  Atom = Format
-    ;   string(Format)
-    ->  atom_string(Atom, Format)
-    ;   is_list(Format)
-    ->  ( catch(atom_codes(Atom, Format), _, fail) -> true
-        ; catch(atom_chars(Atom, Format), _, Atom = '')
-        )
-    ;   Atom = ''
+check_message_prefix(Prefix) :-
+    (   nonvar(Prefix),
+        Prefix = kind(_)
+    ->  true
+    ;   check_format(Prefix, [], strict)
     ).
+
+%!  reject_format_call_specifier(+Format) is det.
+%
+%   Throws a permission error if Format contains the ~@ specifier.  Kept
+%   for callers that check a format string on its own.
+
+reject_format_call_specifier(Format) :-
+    check_format(Format, [], lenient).
 
 allow_application_clause_goal(_Module, Head0, Body) :-
     (   nonvar(Head0),

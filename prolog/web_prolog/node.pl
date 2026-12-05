@@ -425,6 +425,8 @@ shared_db_private_predicate(write_canonical/1).
 shared_db_private_predicate(nl/0).
 shared_db_private_predicate(format/1).
 shared_db_private_predicate(format/2).
+shared_db_private_predicate(format/3).
+shared_db_private_predicate(print_message/2).
 shared_db_private_predicate(read/1).
 
 

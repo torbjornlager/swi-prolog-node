@@ -359,6 +359,55 @@ test(generated_io_rejects_modified_format_call_specifier,
        error(Error) -> true
    }, [timeout(1), on_timeout(fail)]).
 
+%  ~W reaches write_term/2 options, and portray_goal(G) calls G for every
+%  subterm written: as dangerous as ~@.  probe/2 reports a call to the parent
+%  instead of doing harm, so a regression shows up as a `called` message.
+format_guard_probe_source(Body, Source) :-
+   format(string(Source),
+          "run(Parent) :- nb_setval(parent, Parent), catch((~w), E, send(Parent, error(E))).~n\c
+           probe(_, _) :- nb_getval(parent, P), send(P, called).~n",
+          [Body]).
+
+format_guard_rejects(IoMode, Body, Error) :-
+   self(Self),
+   format_guard_probe_source(Body, Source),
+   spawn(run(Self), _Pid, [link(false), isolation_io(IoMode), src_text(Source)]),
+   receive({
+       called -> Error = called;
+       error(Error) -> true
+   }, [timeout(1), on_timeout(fail)]).
+
+test(io_rejects_portray_goal_reached_through_format,
+     [forall(( member(IoMode, [precompiled, generated]),
+               member(Body, [ "format('~W', [x, [portray_goal(probe)]])",
+                              "format(\"~W\", [x, [quoted(true), portray_goal = probe]])",
+                              "format(string(_), '~W', [x, [portray_goal(probe)]])",
+                              "write_term(x, [portray_goal(probe)])",
+                              "print_message(silent, format('~W', [x, [portray_goal(probe)]]))" ]))),
+      true(Error = error(permission_error(use, write_option, _), _))]) :-
+   format_guard_rejects(IoMode, Body, Error).
+
+test(io_rejects_runtime_bound_call_specifier_in_format3,
+     [forall(member(IoMode, [precompiled, generated])),
+      true(Error = error(permission_error(use, format_specifier, '~@'), _))]) :-
+   format_guard_rejects(IoMode,
+       "atom_codes(F, [0'~, 0'@]), format(atom(_), F, [probe(x, y)])", Error).
+
+test(io_allows_hook_free_write_options,
+     [forall(member(IoMode, [precompiled, generated])), Data == "f('A')"]) :-
+   message_queue_create(Queue),
+   spawn(run, _Pid, [
+       link(false),
+       target(Queue),
+       isolation_io(IoMode),
+       src_text("run :- format('~W', [f('A'), [quoted(true), max_depth(5), portray(true)]]).")
+   ]),
+   (   thread_get_message(Queue, terminal_io_output(_, Data), [timeout(1)])
+   ->  true
+   ;   Data = timeout
+   ),
+   message_queue_destroy(Queue).
+
 test(precompiled_io_preserves_meta_call_context, Value == local) :-
    self(Self),
    message_queue_create(Queue),

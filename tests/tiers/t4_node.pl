@@ -78,6 +78,7 @@ http_status(URL, Status) :-
 :- use_module('node/remote_demonitor_race_tests.pl', []).
 :- user:load_files('node/generic_actor_tests.pl', []).
 :- use_module('node/node_tests.pl', []).
+:- use_module('node/format_guard_tests.pl', []).
 :- user:load_files('node/actor_remote_exit_failure.plt', []).
 :- user:load_files('node/down_wire_format_tests.plt', []).
 :- user:load_files('node/statechart_trace_options_tests.plt', []).
@@ -87,7 +88,7 @@ http_status(URL, Status) :-
 
 :- use_module(test_partition).
 
-tier_test_units([ actor_retirement_context, http_identity, lifetime_authority, node, public_goal_guard, supervisor_admission, spawn_source_validation, copied_receive_admission, boolean_options, uri_options, sandbox_source_names, promise_yield, promise_lifecycle, promise_ownership, rpc_options, rpc_endpoints, native_paging,
+tier_test_units([ actor_retirement_context, format_guard, http_identity, lifetime_authority, node, public_goal_guard, supervisor_admission, spawn_source_validation, copied_receive_admission, boolean_options, uri_options, sandbox_source_names, promise_yield, promise_lifecycle, promise_ownership, rpc_options, rpc_endpoints, native_paging,
                 toplevel_synch, toplevel_correlation_transport,
                 spawn_options, spawn_source_options,
                 wrapper_options,

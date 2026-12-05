@@ -72,6 +72,7 @@ Per-actor private modules and controlled source loading.
 | [source_utils.pl](source_utils.pl) | Source-text and URI helpers shared by the isolation paths. |
 | [actor_io_support.pl](actor_io_support.pl) | Actor I/O prelude support. |
 | [actor_io_template.pl](actor_io_template.pl) | Precompiled immutable actor I/O implementation imported by trusted native actors. |
+| [format_guard.pl](format_guard.pl) | Rejects format strings and write options that run goals (`~@`, `portray_goal/1`); used by the actor I/O wrappers and the node sandbox. |
 | [worker_cleanup.pl](worker_cleanup.pl) | Race-free monitored-worker teardown and mailbox cleanup. |
 
 ## Layer 2 — toplevels and behaviours
