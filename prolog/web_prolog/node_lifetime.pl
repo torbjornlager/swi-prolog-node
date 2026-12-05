@@ -37,7 +37,7 @@ on authenticated node transports; browser-supplied lineage is rejected.
 :- setting(principal_cpu_seconds, number, 30, 'Aggregate subtree CPU seconds per window').
 :- setting(principal_cpu_window, number, 60, 'CPU accounting window in seconds').
 
-:- dynamic actor_owner/2, mailbox_count/2, principal_lineage/3,
+:- dynamic actor_owner/2, mailbox_count/2, principal_lineage/3, lineage_in_use/2,
            delegated_route/3, cpu_sample/2, cpu_account/4, cpu_watcher/3.
 :- thread_local owner_context/1, connection_spawn/0.
 :- dynamic lease_active/1.
@@ -60,17 +60,30 @@ with_owner_context(Principal, Carrier, Lineage0, Goal) :-
     with_mutex(node_subtree,
         (cpu_account(Scope, Id, _, _) -> true;
          get_time(Now), assertz(cpu_account(Scope, Id, Now, 0)))),
-    (   Lineage0 == local
-    ->  (   Carrier == http_call
-        ->  fresh_lineage(Lineage)
-        ;   with_mutex(node_lineage, lineage_for(Scope, tree(Id, Carrier), Lineage))
-        )
-    ;   Lineage = Lineage0
-    ),
     (principal_has_capability(Principal, admin) -> Owner = true; Owner = false),
     Context = ctx(Scope, Id, Lineage, Owner, Carrier),
-    setup_call_cleanup(true, with_context(Context, Goal),
-                       reclaim_unused_lineage(Context)).
+    setup_call_cleanup(claim_lineage(Scope, Id, Carrier, Lineage0, Lineage, Use),
+                       with_context(Context, Goal),
+                       release_lineage(Use, Context)).
+
+% A command holds its lineage from selection until it returns. Reclamation
+% skips a held lineage, so an actor retiring concurrently (a halted toplevel)
+% cannot drop the connection's lineage while this command is about to admit
+% an actor into it. The command's own release reclaims it if it is unused.
+claim_lineage(Scope, Id, Carrier, Lineage0, Lineage, Use) :-
+    with_mutex(node_lineage,
+        (   (   Lineage0 \== local
+            ->  Lineage = Lineage0
+            ;   Carrier == http_call
+            ->  fresh_lineage(Lineage)
+            ;   lineage_for(Scope, tree(Id, Carrier), Lineage)
+            ),
+            assertz(lineage_in_use(Scope, Lineage), Use)
+        )).
+
+release_lineage(Use, Context) :-
+    with_mutex(node_lineage, erase(Use)),
+    reclaim_unused_lineage(Context).
 
 % Anonymous HTTP calls have no authenticated identity to share. Sessions and
 % WebSockets use their server-issued carrier; authenticated principals retain
@@ -422,22 +435,27 @@ remember_route(Node) :-
          assertz(delegated_route(Scope, Lineage, Node)))).
 remember_route(_).
 
+% The unused test and the retraction form one critical section: an actor
+% admitted, or a command claiming the lineage, between them would otherwise
+% lose its ownership row or find its lineage replaced.
 reclaim_unused_lineage(Context) :-
     Context = ctx(Scope, _, Lineage, false, _),
     with_mutex(node_subtree,
-        \+ (actor_owner(Key, ctx(Scope, _, Lineage, false, _)),
-             local_to_scope(Scope, Key))), !,
+        with_mutex(node_lineage, retire_unused_lineage(Scope, Lineage))), !,
     with_mutex(node_lineage_routes,
         findall(Node, retract(delegated_route(Scope, Lineage, Node)), Nodes)),
-    with_mutex(node_subtree,
-        retractall(actor_owner(_, ctx(Scope, _, Lineage, false, _)))),
-    with_mutex(node_lineage,
-        retractall(principal_lineage(Scope, tree(_, _), Lineage))),
     forall(member(Node, Nodes),
         catch(with_context(Context,
                   in_scope(Scope, distribution:remote_send_command(
                       Node, _{command:lineage_close}))), _, true)).
 reclaim_unused_lineage(_).
+
+retire_unused_lineage(Scope, Lineage) :-
+    \+ lineage_in_use(Scope, Lineage),
+    \+ (actor_owner(Key, ctx(Scope, _, Lineage, false, _)),
+         local_to_scope(Scope, Key)),
+    retractall(actor_owner(_, ctx(Scope, _, Lineage, false, _))),
+    retractall(principal_lineage(Scope, tree(_, _), Lineage)).
 
 local_to_scope(Scope, Pid) :- in_scope(Scope, pid_utils:pid_local(Pid, _)).
 :- meta_predicate in_scope(+, 0).

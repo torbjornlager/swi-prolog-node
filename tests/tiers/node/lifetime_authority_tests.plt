@@ -46,6 +46,34 @@ test(exit_cannot_cross_principal_tree) :-
           assertion(actors:resolve_actor_thread(Pid, _)) ),
         kill_wait(Pid)).
 
+wait_forgotten(Pid) :-
+    node_lifetime:actor_key(Pid, Key),
+    (   node_lifetime:actor_owner(Key, _)
+    ->  sleep(0.01), wait_forgotten(Pid)
+    ;   true
+    ).
+
+% A browser source change halts one toplevel and spawns the next on the same
+% connection. The halted actor retires asynchronously, so its lineage
+% reclamation can run while the spawn command already holds the lineage but
+% has not admitted its actor. The connection must keep owning the new actor.
+test(lineage_survives_retirement_during_a_command) :-
+    principal("carrier-owner", P),
+    message_queue_create(Q),
+    setup_call_cleanup(true,
+        ( with_owner_context(P, Q, local, spawn(sleep(30), Old)),
+          with_owner_context(P, Q, local,
+              ( actors:exit(Old, kill),
+                call_with_time_limit(3, wait_forgotten(Old)),
+                spawn(sleep(30), New) )),
+          (   with_owner_context(P, Q, local, connection_owns(Q, New))
+          ->  Owns = true
+          ;   Owns = false
+          ),
+          assertion(Owns == true) ),
+        ( (nonvar(New) -> catch(kill_wait(New), _, true) ; true),
+          message_queue_destroy(Q) )).
+
 test(unknown_remote_pid_does_not_grant_exit_authority,
      [throws(error(permission_error(exit, actor, _), _))]) :-
     principal("alice", P),
