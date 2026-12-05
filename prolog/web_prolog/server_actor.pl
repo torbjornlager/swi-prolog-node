@@ -36,7 +36,13 @@ Message protocol (internal):
   - `'$stop'(From, Ref)`           - graceful shutdown
   - `Ref-Response`                 - server reply (to client)
   - `Ref-true`                     - stop acknowledgement (to client)
+
+Any actor holding the server's pid can send these messages, so the server
+admits upgrade source itself: hook_prepare_upgrade(+Module, +Source0,
+-Source) lets the node layer check and guard it before it is loaded.
 */
+
+:- multifile hook_prepare_upgrade/3.
 
 :- use_module(library(option)).
 :- use_module(actors).
@@ -283,16 +289,30 @@ server_upgrade_source(To, Pred0, Source) :-
         demonitor(MonRef, [flush])).
 
 
-prepare_server_upgrade(_Ref, PlainPred, Source, Pred) :-
+prepare_server_upgrade(_Ref, PlainPred, Source0, Pred) :-
     self(Self),
     (   actor_module(Self, Module)
     ->  true
     ;   throw(error(existence_error(actor_module, Self),
                     server_actor:server_upgrade/3))
     ),
+    prepare_upgrade_source(Module, Source0, Source),
     load_upgrade_source(Source, Module, PlainPred),
     ensure_server_callback(Module, PlainPred),
     Pred = Module:PlainPred.
+
+%   '$upgrade' messages can come from any actor that holds the server's pid,
+%   not only from server_upgrade/2-3, so the source is admitted here, in the
+%   server, through hook_prepare_upgrade/3 (the node layer checks it against
+%   the server's public profile).  With no applicable clause it is loaded
+%   unchanged.
+prepare_upgrade_source(Module, Source0, Source) :-
+    text_to_string(Source0, Source1),
+    (   Source1 \== "",
+        hook_prepare_upgrade(Module, Source1, Source2)
+    ->  Source = Source2
+    ;   Source = Source1
+    ).
 
 load_upgrade_source("", _, _) :-
     !.

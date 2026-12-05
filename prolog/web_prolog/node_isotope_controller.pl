@@ -19,7 +19,6 @@ Build endpoint events and parse shared ISOTOPE wait-request parameters.
 :- use_module(pid_utils, [parse_pid_or_throw/4]).
 :- use_module(node_call_context, [parse_call_context/9]).
 :- use_module(node_session, [
-    rewrite_isotope_goal/2,
     register_isotope_session/4,
     remember_isotope_session_namespace/2,
     set_isotope_session_trace/2,
@@ -141,18 +140,19 @@ isotope_call_event(Pid, EffectiveProfile, GoalAtom0, TemplateAtom0, Offset, Limi
     catch(load_text_into_session(Pid, LoadText), LoadError, true),
     (   var(LoadError)
     ->  actor_module(Pid, Module),
-        % Check the public goal before translating standard read/1 into the
-        % actor prompt protocol.  This keeps input/2-3 unavailable to
-        % ISOTOPE clients without disabling read/1 itself.
+        % Early, route-local rejection.  The toplevel checks the goal again
+        % on receipt and only then translates standard read/1 into the actor
+        % prompt protocol (node_glue: toplevel_actors:hook_prepare_call/3),
+        % which keeps input/2-3 unavailable to ISOTOPE clients without
+        % disabling read/1 itself.
         sandbox_check_goal_in_module(EffectiveProfile, Module, Goal),
-        rewrite_isotope_goal(Goal, RewrittenGoal),
         ( Limit == none -> LimitOptions = [] ; LimitOptions = [limit(Limit)] ),
         append(LimitOptions, [template(Template), offset(Offset),
                               once(Once), target(Queue)], CallOptions),
         node:effective_timeout(RequestedTimeout, Timeout),
         wait_for_session_event(Pid, Queue, Timeout,
             with_isotope_session_public_execution_profile(
-                Pid, toplevel_call(Pid, RewrittenGoal, CallOptions)), Event)
+                Pid, toplevel_call(Pid, Goal, CallOptions)), Event)
     ;   Event = error(Pid, load_text_error(LoadError))
     ),
     capture_answer_bindings(Event).

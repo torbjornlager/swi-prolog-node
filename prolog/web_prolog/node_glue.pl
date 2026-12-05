@@ -305,6 +305,46 @@ promise_client_owner(Owner) :-
     ;   Owner = trusted_local
     ).
 
+%  Receiver-side admission of toplevel goals.  A '$call' message reaches the
+%  toplevel through toplevel_call/2-3, a raw WebSocket `send`, another node's
+%  distribution layer, or a local send/2 by any actor, so the toplevel checks
+%  the goal itself against the profile it was spawned under.  Trusted
+%  toplevels (no public profile) are unaffected.  The ISOTOPE translation of
+%  read/1 into the actor prompt protocol happens after the check: input/2-3
+%  are trusted plumbing that client goals may not name.
+:- multifile toplevel_actors:hook_prepare_call/3.
+toplevel_actors:hook_prepare_call(Module, Goal0, Goal) :-
+    current_public_execution_profile(Profile),
+    !,
+    admit(toplevel_call, Module,
+          ( node_sandbox:sandbox_check_goal_in_module(Profile, Module, Goal0),
+            node_session:rewrite_isotope_goal(Goal0, Goal) )).
+
+%  Receiver-side admission of server upgrades.  '$upgrade' carries callback
+%  source whose directives run in the server, and any actor can send it, so
+%  the server checks it against its own public profile.  Clause bodies get
+%  the same public guard as other loaded source.  The callback itself needs no
+%  check: ensure_server_callback/2 requires it to be defined locally in the
+%  server's module, that is, by checked source.
+:- multifile server_actor:hook_prepare_upgrade/3.
+server_actor:hook_prepare_upgrade(Module, Source0, Source) :-
+    current_public_execution_profile(Profile),
+    !,
+    admit(server_upgrade, Module,
+          ( node_sandbox:sandbox_check_source_text(Profile, Module, Source0),
+            public_goal_guard:rewrite_source_text_if_needed(Module, Source0, Source) )).
+
+%  Under a public profile the hooks above must never fail: their callers read
+%  failure as "no node policy applies" and would run the input unchecked.
+%  A check that fails instead of throwing is therefore a rejection.
+admit(What, Module, Check) :-
+    (   call(Check)
+    ->  true
+    ;   throw(error(permission_error(admit, What, Module),
+                    context(node_glue:admit/3,
+                            'input was not admitted by the public sandbox')))
+    ).
+
 :- multifile toplevel_actors:hook_wait_callback/3.
 toplevel_actors:hook_wait_callback(Module, Goal0, Goal) :-
     current_public_execution_profile(Profile),

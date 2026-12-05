@@ -52,6 +52,18 @@ for remote pids.
 Per-'$call' goal guarding goes through isolation's prepare_goal/3 hook
 (via isolation:prepared_goal/3), exactly where the demonstrator called
 rewrite_goal_if_needed/3.
+
+Before that, every '$call' goal passes hook_prepare_call/3 inside the
+toplevel itself.  A '$call' message can come from anywhere a pid reaches:
+the toplevel_call/2-3 API, a raw WebSocket `send`, another node's
+distribution layer, or a send/2 by any local actor.  A check made by the
+sender protects only that one route; a check here covers them all.
+
+  - hook_prepare_call(+Module, +Goal0, -Goal): admit (and possibly
+    rewrite) Goal0 before it runs in Module.  The node layer checks it
+    against the toplevel's public execution profile.  An error/2
+    exception becomes an ordinary error answer; with no applicable
+    clause the goal runs unchanged.
 */
 
 :- use_module(library(option)).
@@ -87,6 +99,7 @@ rewrite_goal_if_needed/3.
 
 :- multifile
     hook_toplevel_spawn/3,
+    hook_prepare_call/3,
     hook_wait_callback/3,
     hook_ptcp_limits/4,
     hook_inference_limit/1.
@@ -407,16 +420,27 @@ receive_idle(Clauses, IdleLimit) :-
 %   Execute one query slice in the actor module and package answer with pid.
 
 state_2(Goal0, Template, Offset, Limit, Once, IoTarget, Pid, Answer) :-
-    strip_module(Goal0, _, PlainGoal),
+    strip_module(Goal0, _, PlainGoal0),
     actor_module(Pid, Module),
-    prepared_goal(Module, PlainGoal, RewrittenGoal),
-    with_io_target(IoTarget,
-        (   Once == true
-        ->  once(answer(Module:RewrittenGoal, Template, Offset, Limit, Answer0))
-        ;   answer(Module:RewrittenGoal, Template, Offset, Limit, Answer0)
-        )),
-    apply_once_answer(Once, Answer0, Answer1),
-    add_pid(Answer1, Pid, Answer).
+    catch(prepare_call_goal(Module, PlainGoal0, PlainGoal),
+          error(Formal, Context), true),
+    (   nonvar(Formal)
+    ->  Answer = error(Pid, error(Formal, Context))
+    ;   prepared_goal(Module, PlainGoal, RewrittenGoal),
+        with_io_target(IoTarget,
+            (   Once == true
+            ->  once(answer(Module:RewrittenGoal, Template, Offset, Limit, Answer0))
+            ;   answer(Module:RewrittenGoal, Template, Offset, Limit, Answer0)
+            )),
+        apply_once_answer(Once, Answer0, Answer1),
+        add_pid(Answer1, Pid, Answer)
+    ).
+
+prepare_call_goal(Module, Goal0, Goal) :-
+    (   hook_prepare_call(Module, Goal0, Goal1)
+    ->  Goal = Goal1
+    ;   Goal = Goal0
+    ).
 
 %!  state_3(+LimitBox, +TargetBox, +IdleLimit, +Alarm, +TimeLimit) is det.
 %

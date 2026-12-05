@@ -858,14 +858,16 @@ ws_action_toplevel_call(Dict, Queue, Principal) :-
     % Validate and execute the unqualified goal there; a resolved
     % user: predicate is an import artefact, not client authority to
     % invoke arbitrary modules.
+    % Early, route-local rejection.  The toplevel checks the goal again on
+    % receipt (node_glue: toplevel_actors:hook_prepare_call/3) and translates
+    % read/1 there, after that check.
     sandbox_check_goal_in_module(EffectiveProfile, Module, PlainClientGoal),
-    rewrite_isotope_goal(PlainClientGoal, PlainGoal),
     ( Limit == none -> LimitOptions = [] ; LimitOptions = [limit(Limit)] ),
     append(LimitOptions, [template(Template), offset(Offset),
                           once(Once), target(Queue)], CallOptions),
     with_isotope_session_public_execution_profile(
         Pid,
-        toplevel_call(Pid, PlainGoal, CallOptions)
+        toplevel_call(Pid, PlainClientGoal, CallOptions)
     ).
 
 %!  ws_reject_toplevel_call_source(+Dict) is det.

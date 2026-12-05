@@ -426,30 +426,51 @@ validate_and_load_source_text(_Profile, _Module, SourceText0, _SourceId) :-
 validate_and_load_source_text(Profile, Module, SourceText0, SourceId) :-
     text_to_string(SourceText0, SourceText),
     precheck_source_text(Profile, Module, SourceText),
-    load_source_text_checked(SourceText, Module, SourceId).
+    load_source_text_checked(Profile, SourceText, Module, SourceId).
 
-load_source_text_checked(SourceText, Module, SourceId) :-
+%   Loading runs the source's directives.  The precheck above cannot see a
+%   goal that a directive builds at run time (`:- G =.. L, call(G).`), so a
+%   validation load must be as guarded as the real load in the actor:
+%   whitelist mode loads with sandboxed(true); blacklist mode loads the
+%   public-guard rewrite of the text under the public profile, so that
+%   computed calls are checked when they run.
+
+load_source_text_checked(Profile, SourceText0, Module, SourceId) :-
     % SWI treats a stream's source name as a file identity, independent of
     % the destination module. Keep logical labels stable within one module,
     % but distinct across overlapping temporary validation modules.
     format(atom(PrivateSourceId), '~w_~w', [Module, SourceId]),
     sandbox_mode(Mode),
     load_source_text_mode_options(Mode, ModeOptions),
+    guarded_validation_text(Mode, Module, SourceText0, SourceText),
     append([ stream(Stream),
              module(Module),
              silent(true)
            ],
            ModeOptions,
            LoadOptions),
-    isolation:failing_directives_as_errors(
-        setup_call_cleanup(
-            open_chars_stream(SourceText, Stream),
-            load_files(Module:PrivateSourceId, LoadOptions),
-            close(Stream))).
+    with_validation_profile(Mode, Profile,
+        isolation:failing_directives_as_errors(
+            setup_call_cleanup(
+                open_chars_stream(SourceText, Stream),
+                load_files(Module:PrivateSourceId, LoadOptions),
+                close(Stream)))).
 
 load_source_text_mode_options(whitelist, [sandboxed(true)]) :-
     !.
 load_source_text_mode_options(_, []).
+
+guarded_validation_text(blacklist, Module, SourceText0, SourceText) :-
+    !,
+    public_goal_guard:rewrite_source_text(Module, SourceText0, SourceText).
+guarded_validation_text(_, _, SourceText, SourceText).
+
+:- meta_predicate with_validation_profile(+, +, 0).
+with_validation_profile(blacklist, Profile, Goal) :-
+    !,
+    node_execution_context:with_public_execution_profile(Profile, Goal).
+with_validation_profile(_, _, Goal) :-
+    call(Goal).
 
 
 precheck_source_text(Profile, Module, SourceText) :-
