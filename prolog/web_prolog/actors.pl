@@ -827,16 +827,26 @@ stop(Pid, Parent) :-
 %   guard caused the lookup to fall through to no_process when the thread
 %   had already been cleaned up.
 down_reason(Pid, Reason) :-
-    retract(exit_reason(Pid, Reason0)),
+    actor_down_reason(Pid, Reason),
+    retractall(exit_reason(Pid, _)).
+
+%!  actor_down_reason(+LocalPid, -Reason) is det.
+%
+%   The down/3 reason down_reason/2 will deliver for LocalPid, without
+%   consuming the recorded exit reason.  For hook_stop/1 clauses that mirror
+%   monitors outside the actor core: they run before monitor delivery and
+%   must report the same reason.  Internal: sibling layers call it qualified.
+actor_down_reason(Pid, Reason) :-
+    exit_reason(Pid, Reason0),
     monitor_reason(Reason0, Reason),
     !.
-down_reason(Pid, Reason) :-
+actor_down_reason(Pid, Reason) :-
     pid_thread(Pid, ThreadId),
     is_thread(ThreadId),
     thread_property(ThreadId, status(Reason0)),
     monitor_reason(Reason0, Reason),
     !.
-down_reason(_, no_process).
+actor_down_reason(_, no_process).
 
 %!  monitor_reason(+Reason0, -Reason) is det.
 %
