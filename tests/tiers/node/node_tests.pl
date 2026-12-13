@@ -3407,6 +3407,51 @@ test(ws_mixed_ping_pong_routes_browser_actor_in_spawn_goal) :-
               ws_send_json(WS,json{command:browser_io_reply,request_id:Output.request_id,status:ok}) ),
             catch(ws_close(WS,1000,done),_,true))).
 
+%  An explicit browser monitor/2 must report the same reason a native monitor
+%  would: the kill reason of exit(P, kill), `true` for a normal end, and the
+%  classified exception for an uncaught error.  The actor core records an
+%  exit reason under the local pid while hook_stop/1 receives the canonical
+%  one, so a lookup by the canonical pid alone falls back to `true`.
+test(ws_browser_monitor_reports_actor_exit_reason) :-
+    with_node_server(URI,
+        ( ws_browser_monitor_reason(URI, "receive({stop->true})", exit(kill),
+                                    "kill"),
+          ws_browser_monitor_reason(URI, "receive({stop->true})", send(stop),
+                                    "true"),
+          ws_browser_monitor_reason(URI, "receive({stop->atom_length(_,_)})",
+                                    send(stop),
+                                    "exception(error(instantiation_error,_))") )).
+
+%  One connection per case: the spawn-time monitor sends its own down/3 too,
+%  and a leftover frame must not be mistaken for the next case's reply.
+ws_browser_monitor_reason(URI, Goal, End, Expected) :-
+    setup_call_cleanup(ws_open(URI, WS),
+        ( ws_send_json(WS, json{command:spawn, goal:Goal, options:"[]"}),
+          ws_receive_json(WS, Spawned),
+          assertion(Spawned.type == "spawned"),
+          Pid = Spawned.pid,
+          ws_send_json(WS, json{command:monitor, pid:Pid,
+                                ref:"browser_monitor_ref"}),
+          (   End = exit(Reason)
+          ->  ws_send_json(WS, json{command:exit, pid:Pid, reason:Reason})
+          ;   End = send(Message),
+              ws_send_json(WS, json{command:send, pid:Pid, message:Message})
+          ),
+          ws_receive_explicit_monitor_down(WS, "browser_monitor_ref", 10, Down),
+          assertion(Down.pid == Pid),
+          assertion(Down.reason == Expected) ),
+        catch(ws_close(WS,1000,done),_,true)).
+
+ws_receive_explicit_monitor_down(WS, Ref, Attempts, Down) :-
+    Attempts > 0,
+    ws_receive_json(WS, Event),
+    (   Event.get(type) == "down",
+        Event.get(ref) == Ref
+    ->  Down = Event
+    ;   Remaining is Attempts - 1,
+        ws_receive_explicit_monitor_down(WS, Ref, Remaining, Down)
+    ).
+
 test(ws_browser_local_pid_rejects_nonlocal_qualification) :-
     \+ node_ws:browser_local_pid(2159438818@'https://n3.example.com').
 

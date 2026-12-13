@@ -1175,10 +1175,14 @@ actors:hook_send(browser_actor(ConnectionId, BrowserPid), Message) :-
     ws_browser_connection(ConnectionId, Queue),
     thread_send_message(Queue, browser_message(BrowserPid, Message)).
 
+%  hook_stop/1 receives the canonical pid, while the actor core keys exit
+%  reasons by the local one.  Ask the core for the reason its own monitors
+%  will get (internal, qualified: actors:pid_local/2, actor_down_reason/2).
 actors:hook_stop(Pid0) :-
     canonical_pid(Pid0, Pid),
     forall(retract(ws_browser_monitor(Queue, Pid, Ref)),
-           (   ( actors:exit_reason(Pid0, Reason) -> true ; Reason = true ),
+           (   actors:pid_local(Pid0, LocalPid),
+               actors:actor_down_reason(LocalPid, Reason),
                thread_send_message(Queue, down(Pid, Ref, Reason))
            )).
 
