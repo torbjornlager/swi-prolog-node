@@ -5553,7 +5553,10 @@ test(ws_actor_toplevel_monitor_notification_visible_to_flush) :-
                     goal:"spawn(2 > 1, Child, [monitor(true)])",
                     format:"json"
                 }),
-                ws_receive_json(WS, SpawnReply),
+                % The child ends at once, and the connection is told so,
+                % since the toplevel's actors are the connection's: that
+                % down frame may come before the toplevel's answer or after.
+                ws_receive_toplevel_reply(WS, ToplevelPid, SpawnReply, _),
                 assertion(SpawnReply.type == "success"),
                 ws_send_json(WS, json{
                     command:toplevel_call,
