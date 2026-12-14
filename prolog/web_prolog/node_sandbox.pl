@@ -856,6 +856,10 @@ forbidden_plain_goal(use_module(_, _)).
 sandbox_forbidden_goal(_Mode, _Module, Goal, module_loading) :-
     forbidden_plain_goal(Goal),
     !.
+sandbox_forbidden_goal(_Mode, Module, Goal, deferred_execution) :-
+    deferred_goal(Goal),
+    \+ program_predicate(Module, Goal),
+    !.
 sandbox_forbidden_goal(blacklist, Module, Goal, Category) :-
     blacklisted_goal_in_context(Module, Goal, Category),
     !.
@@ -868,6 +872,40 @@ throw_forbidden_goal(Goal, Category) :-
 blacklisted_goal_in_context(Module, Goal, Category) :-
     blacklisted_goal_pattern(Goal, Category),
     \+ goal_shadowed_by_local_predicate(Module, Goal).
+
+%  Goals that keep a goal to run later, in another thread or outside the
+%  public goal guard: event listeners (run by whoever broadcasts, such as
+%  the HTTP server on every request), thread start and exit hooks, halt
+%  hooks, signal handlers and engines. The guard does not see the kept goal
+%  when it runs, so these are refused in every sandbox mode: whitelist mode
+%  cannot rely on library(sandbox), whose safe_goal/1 accepts listen/2,3
+%  with any goal. Broadcasting is refused too, since it runs the node's own
+%  listeners with terms of the caller's choosing.
+deferred_goal(listen(_, _)).
+deferred_goal(listen(_, _, _)).
+deferred_goal(unlisten(_)).
+deferred_goal(unlisten(_, _)).
+deferred_goal(unlisten(_, _, _)).
+deferred_goal(listening(_, _, _)).
+deferred_goal(broadcast(_)).
+deferred_goal(broadcast_request(_)).
+deferred_goal(prolog_listen(_, _)).
+deferred_goal(prolog_listen(_, _, _)).
+deferred_goal(prolog_unlisten(_, _)).
+deferred_goal(thread_at_exit(_)).
+deferred_goal(at_halt(_)).
+deferred_goal(cancel_halt(_)).
+deferred_goal(on_signal(_, _, _)).
+deferred_goal(engine_create(_, _, _)).
+deferred_goal(engine_create(_, _, _, _)).
+
+%  A program's own predicate of that name, such as an actor's listen/2, is
+%  not affected; a library's or the system's always is (broadcast:listen/2).
+program_predicate(Module, Goal) :-
+    atom(Module),
+    \+ module_property(Module, class(system)),
+    \+ module_property(Module, class(library)),
+    goal_shadowed_by_local_predicate(Module, Goal).
 
 goal_shadowed_by_local_predicate(Module, Goal) :-
     atom(Module),
@@ -931,6 +969,8 @@ blacklisted_goal_pattern(current_prolog_flag(_, _), runtime_reflection).
 blacklisted_goal_pattern(current_op(_, _, _), runtime_reflection).
 blacklisted_goal_pattern(current_char_conversion(_, _), runtime_reflection).
 blacklisted_goal_pattern(set_prolog_flag(_, _), runtime_state).
+%  create_prolog_flag/3 also gives an existing writable flag a new value.
+blacklisted_goal_pattern(create_prolog_flag(_, _, _), runtime_state).
 blacklisted_goal_pattern(char_conversion(_, _), parser_state).
 blacklisted_goal_pattern(op(_, _, _), parser_state).
 blacklisted_goal_pattern(halt, runtime_state).

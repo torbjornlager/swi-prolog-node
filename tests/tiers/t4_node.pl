@@ -48,6 +48,8 @@ http_status(URL, Status) :-
 :- use_module('node/node_assets_tests.pl', []).
 :- use_module('node/chart_startup_import_tests.pl', []).
 :- use_module('node/sandbox_source_names_tests.pl', []).
+:- use_module('node/deferred_goal_sandbox_tests.pl', []).
+:- use_module('node/flag_state_sandbox_tests.pl', []).
 :- use_module('node/promise_yield_tests.pl', []).
 :- use_module('node/promise_lifecycle_tests.pl', []).
 :- use_module('node/promise_ownership_tests.pl', []).
@@ -89,7 +91,7 @@ http_status(URL, Status) :-
 
 :- use_module(test_partition).
 
-tier_test_units([ actor_retirement_context, format_guard, message_admission, http_identity, lifetime_authority, node, public_goal_guard, supervisor_admission, spawn_source_validation, copied_receive_admission, boolean_options, uri_options, sandbox_source_names, promise_yield, promise_lifecycle, promise_ownership, rpc_options, rpc_endpoints, native_paging,
+tier_test_units([ actor_retirement_context, format_guard, message_admission, http_identity, lifetime_authority, node, public_goal_guard, supervisor_admission, spawn_source_validation, copied_receive_admission, boolean_options, uri_options, sandbox_source_names, deferred_goal_sandbox, flag_state_sandbox, promise_yield, promise_lifecycle, promise_ownership, rpc_options, rpc_endpoints, native_paging,
                 toplevel_synch, toplevel_correlation_transport,
                 spawn_options, spawn_source_options,
                 wrapper_options,
