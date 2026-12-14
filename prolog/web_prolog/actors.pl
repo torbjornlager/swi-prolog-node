@@ -159,6 +159,41 @@ Transactional triple (semidet prepare; commit/abort run via forall/2):
   - hook_spawn_prepare(+Self, +Options, -Ctx)
   - hook_spawn_commit(+Ctx, +Pid)
   - hook_spawn_abort(+Ctx)
+
+## Events
+
+While some node-operator code listens for `web_prolog(_)` with
+listen/2,3, the runtime publishes what its actors do with
+library(broadcast) as `web_prolog(Event)`; with no such listener it
+publishes nothing and an event costs one failed lookup.  (A Prolog flag
+would not do as the switch: each thread has its own copy of the flags,
+so a flag set after the HTTP workers started would not reach them, nor
+the actors they spawn.)  An Event is one of:
+
+  - spawned(Parent, Pid, Goal, Options): in the new actor's thread, before
+    its goal runs.  Options are the public spawn options.
+  - sent(From, To, Pid, Message): once per send/2 or !/2, after admission
+    and before delivery.  To is the target as written, Pid what it resolves
+    to here, or `unknown` (a name another node or a hook resolves, or one
+    not registered, in which case send/2 then raises its error).
+  - undelivered(From, Pid, Message): after a `sent`, when this node found
+    no live actor for Pid and dropped the message.
+  - exit_sent(From, To, Reason): once per exit/2, and for each linked child
+    an actor kills as it stops.
+  - registered(Name, Pid) and unregistered(Name, Pid): by register/2, a
+    spawn's name option, unregister/1, and for names an actor loses as it
+    stops.
+  - down(Pid, Reason): in the stopping actor's thread, before its monitors
+    are told.  Reason is the one its monitors receive.
+
+From and Parent are pids, `system` for the runtime's own deliveries (a
+monitor's down/3) and `none` in a thread that is no actor.  Pids are
+canonical.  A listener runs synchronously in the thread of the event;
+its failure and bindings are ignored and its errors are printed as
+warnings, so it cannot change what the actors do.  No event is published
+while the runtime holds its registry or monitor locks, so a listener may
+call actors/1 or whereis/2, but it must not use the actor primitives
+(send, receive, spawn, exit) itself.
 */
 
 :- use_module(library(debug)).
@@ -166,6 +201,8 @@ Transactional triple (semidet prepare; commit/abort run via forall/2):
 :- use_module(library(option)).
 :- use_module(library(error)).
 :- use_module(library(aggregate)).
+:- use_module(library(broadcast), [broadcast/1]).
+:- use_module(library(apply), [include/3]).
 
 :- multifile
     hook_make_pid/1,
@@ -247,6 +284,126 @@ best_effort_fail(Goal) :-
 
 best_effort_if_gone(Goal) :-
     catch(Goal, error(existence_error(_,_), _), true).
+
+
+                /*******************************
+                *            EVENTS            *
+                *******************************/
+
+%   Marks of the calling thread, kept in global variables (cheaper than
+%   asserting and erasing a clause for each send):
+%
+%     - '$wp_events_suppressed': no event while the runtime holds its locks.
+%     - '$wp_observed_send', '$wp_observed_exit': a send/2 or exit/2 that is
+%       part of one already reported (a name resolved to a pid,
+%       Id@ThisNode) is not reported again.
+
+%   library(broadcast) keeps its listeners in broadcast:listener/4, one
+%   dynamic predicate for all threads, indexed on the template.
+node_events_on :-
+    broadcast:listener(web_prolog(_), _, _, _),
+    !,
+    \+ marked('$wp_events_suppressed').
+
+marked(Mark) :-
+    nb_current(Mark, true).
+
+:- meta_predicate with_mark(+, 0).
+
+with_mark(Mark, Goal) :-
+    (   nb_current(Mark, Old)
+    ->  true
+    ;   Old = false
+    ),
+    setup_call_cleanup(nb_setval(Mark, true), Goal, nb_setval(Mark, Old)).
+
+%!  node_event(+Event) is det.
+%
+%   Publish web_prolog(Event) if events are on.  Callers that must compute
+%   the event's arguments test node_events_on/0 first.
+node_event(Event) :-
+    (   node_events_on
+    ->  catch(broadcast(web_prolog(Event)), Error,
+              node_event_error(Event, Error))
+    ;   true
+    ).
+
+node_event_error(_Event, Error) :-
+    unwind_exception(Error),
+    !,
+    throw(Error).
+node_event_error(Event, Error) :-
+    functor(Event, Name, Arity),
+    print_message(warning, web_prolog_event_listener(Name/Arity, Error)).
+
+%   An actor's own termination (exit/1, an exit signal, a time limit) may
+%   arrive while a listener runs; it is the actor's, not the listener's.
+unwind_exception(Error) :-
+    (   Error == '$aborted'
+    ;   Error == time_limit_exceeded
+    ;   compound(Error),
+        (   Error = unwind(_)
+        ;   Error = time_limit_exceeded(_)
+        )
+    ),
+    !.
+
+:- multifile prolog:message//1.
+
+prolog:message(web_prolog_event_listener(PI, Error)) -->
+    [ 'A listener for web_prolog event ~q raised ~p'-[PI, Error] ].
+
+without_node_events(Goal) :-
+    with_mark('$wp_events_suppressed', Goal).
+
+%!  event_self(-From) is det.
+%
+%   The calling actor's canonical pid, `system` during a runtime delivery,
+%   or `none` in a thread that is no actor.
+event_self(From) :-
+    (   system_delivery
+    ->  From = system
+    ;   thread_self(Thread),
+        thread_property(Thread, id(ThreadId)),
+        thread_pid(ThreadId, LocalPid)
+    ->  canonical_pid(LocalPid, From)
+    ;   From = none
+    ).
+
+%!  event_actor(+Pid0, -Pid) is det.
+%
+%   Pid0 if it names a live local actor, otherwise `none`.  For a spawn's
+%   parent, which waits for the child's handshake while the child starts.
+event_actor(Pid0, Pid) :-
+    (   pid_local(Pid0, LocalPid),
+        pid_thread(LocalPid, _)
+    ->  canonical_pid(LocalPid, Pid)
+    ;   Pid = none
+    ).
+
+%!  event_target_pid(+To, -Pid) is det.
+%
+%   What a send target resolves to on this node, as far as it can be told
+%   before delivery.
+event_target_pid(To, Pid) :-
+    (   To == main
+    ->  (   main_pid(Main) -> canonical_pid(Main, Pid) ; Pid = unknown )
+    ;   is_name(To)
+    ->  (   registered_target(To, Pid0) -> Pid = Pid0 ; Pid = unknown )
+    ;   compound(To), To = '@'(Name, _), atom(Name)
+    ->  Pid = unknown
+    ;   catch(canonical_pid(To, Pid0), _, fail)
+    ->  Pid = Pid0
+    ;   Pid = unknown
+    ).
+
+public_spawn_options(Options, Public) :-
+    include(public_spawn_option, Options, Public).
+
+public_spawn_option(Option) :-
+    compound(Option),
+    compound_name_arity(Option, Name, 1),
+    spawn_option_spec(Name, public, _).
 
 
                 /*******************************
@@ -679,6 +836,12 @@ start(Parent, Pid, Goal, Options) :-
     canonical_pid(Pid, GlobalPid),
     assertz('$parent'(Parent)),
     remember_actor_namespace(Pid),
+    (   node_events_on
+    ->  event_actor(Parent, EventParent),
+        public_spawn_options(Options, PublicOptions),
+        node_event(spawned(EventParent, GlobalPid, Goal, PublicOptions))
+    ;   true
+    ),
     %  The link and monitor were recorded by the parent before this thread
     %  was created.  If the link record has already gone, the parent
     %  stopped before this pid became resolvable, so its cleanup could not
@@ -789,8 +952,15 @@ stop(Pid, Parent) :-
     % remote down may already have removed public ownership for the child;
     % rechecking public exit authority here could strand the parent's cleanup.
     forall(retract(link(GlobalPid, ChildPid)),
-           exit_actor(ChildPid, kill)),
+           (   node_events_on
+           ->  observed_exit_actor(GlobalPid, ChildPid, kill)
+           ;   exit_actor(ChildPid, kill)
+           )),
     forall(hook_stop(GlobalPid), true),
+    (   node_events_on
+    ->  stop_events(Pid, GlobalPid)
+    ;   true
+    ),
     %  Monitor delivery and pid removal form one lifecycle transaction.
     %  monitor/2 and demonitor/2 use the same mutex, so either a monitor
     %  is present here and receives exactly one down/3, or demonitor/2
@@ -799,7 +969,7 @@ stop(Pid, Parent) :-
     %  concurrent registration therefore either publishes before this
     %  transaction (and is removed here), or observes the retired pid and
     %  fails; it cannot install a stale local binding after cleanup.
-    with_mutex(actors_registry,
+    without_node_events(with_mutex(actors_registry,
         (   retractall(spawn_name_reservation(_, _, _, _, GlobalPid, _)),
             retractall(spawn_name_reservation(_, _, _, GlobalPid, _, _)),
             retractall(registered(_Namespace, _Name, GlobalPid)),
@@ -814,10 +984,26 @@ stop(Pid, Parent) :-
                     forall(retract(monitor(Other, GlobalPid, Ref)),
                            send_system(Other, down(GlobalPid, Ref, Reason)))
                 ))
-        )),
+        ))),
     retractall(actor_public_namespace(Pid, _)),
     forall(hook_pid_retired(GlobalPid), true).
 
+
+%!  stop_events(+Pid, +GlobalPid) is det.
+%
+%   Report a stopping actor's lost names, its down and its monitors' down/3
+%   messages.  They are reported before the transaction of stop/2, where no
+%   event may run; the reason is read as that transaction will read it, and
+%   is fixed by then.  A monitor added or removed concurrently with this
+%   report may be missing from it or reported in vain.
+stop_events(Pid, GlobalPid) :-
+    forall(registered(_Namespace, Name, GlobalPid),
+           node_event(unregistered(Name, GlobalPid))),
+    actor_down_reason(Pid, Reason),
+    node_event(down(GlobalPid, Reason)),
+    forall(monitor(Other, GlobalPid, Ref),
+           node_event(sent(system, Other, Other,
+                           down(GlobalPid, Ref, Reason)))).
 
 %!  down_reason(+Pid, -Reason) is det.
 %
@@ -1029,7 +1215,8 @@ register(Name, Pid) :-
             ensure_registry_namespace_open(Namespace),
             ensure_registerable_local_pid(Pid, CanonPid),
             asserta(registered(Namespace, Name, CanonPid))
-        )).
+        )),
+    node_event(registered(Name, CanonPid)).
 
 %!  register_service(+Name, +Pid) is det.
 %
@@ -1054,7 +1241,14 @@ register_service(Name, Pid) :-
 unregister(Name) :-
     must_be(atom, Name),
     current_registry_namespace(Namespace),
-    with_mutex(actors_registry, retractall(registered(Namespace, Name, _))).
+    (   node_events_on
+    ->  with_mutex(actors_registry,
+                   findall(Pid, retract(registered(Namespace, Name, Pid)),
+                           Pids)),
+        forall(member(Pid, Pids), node_event(unregistered(Name, Pid)))
+    ;   with_mutex(actors_registry,
+                   retractall(registered(Namespace, Name, _)))
+    ).
 
 %!  unregister_service(+Name) is det.
 %
@@ -1190,12 +1384,17 @@ publish_spawn_name(Owner, Pid, Options) :-
                 (   retract(spawn_name_reservation(Token,NS,Name,Owner,Pid,reserved))
                 ->  ensure_registry_namespace_open(NS),
                     assertz(registered(NS,Name,Pid)),
-                    assertz(spawn_name_reservation(Token,NS,Name,Owner,Pid,published))
+                    assertz(spawn_name_reservation(Token,NS,Name,Owner,Pid,published)),
+                    Published = Name
                 ;   spawn_name_reservation(Token,_,_,Owner,Pid,failed)
                 ->  true  % preparation failed: acknowledge, without publication
                 ;   existence_error(name_reservation,Token)
                 )
-            ))
+            )),
+        (   atom(Published)
+        ->  node_event(registered(Published, Pid))
+        ;   true
+        )
     ;   true
     ).
 
@@ -1339,7 +1538,18 @@ actor_terminating :-
 exit(Pid, Reason) :-
     must_be(ground, Pid),
     forall(hook_check_exit(Pid), true),
-    exit_actor(Pid, Reason).
+    (   node_events_on,
+        \+ marked('$wp_observed_exit')
+    ->  event_self(From),
+        observed_exit_actor(From, Pid, Reason)
+    ;   exit_actor(Pid, Reason)
+    ).
+
+%   Report one exit signal, and deliver it without reporting the exit/2
+%   that delivery may make again (Id@ThisNode).
+observed_exit_actor(From, Pid, Reason) :-
+    node_event(exit_sent(From, Pid, Reason)),
+    with_mark('$wp_observed_exit', exit_actor(Pid, Reason)).
 
 exit_actor(Pid, Reason) :-
     hook_exit(Pid, Reason),
@@ -1374,7 +1584,14 @@ Pid ! Message :-
 send(Pid0, Message) :-
     address_node_atom(Pid0, Pid),
     (system_delivery -> true; forall(hook_check_send(Pid, Message), true)),
-    send_checked(Pid, Message).
+    (   node_events_on,
+        \+ marked('$wp_observed_send')
+    ->  event_self(From),
+        event_target_pid(Pid, Target),
+        node_event(sent(From, Pid, Target, Message)),
+        with_mark('$wp_observed_send', send_checked(Pid, Message))
+    ;   send_checked(Pid, Message)
+    ).
 
 send_checked(Pid, Message) :-
     hook_send(Pid, Message),
@@ -1394,13 +1611,26 @@ send_checked(Name, _Message) :-
 send_checked(Pid, Message) :-
     (   resolve_thread(Pid, ThreadId)
     ->  deliver_actor_message(Pid, ThreadId, Message)
-    ;   true
+    ;   undelivered_event(Pid, Message)
     ).
 
 deliver_actor_message(Pid, ThreadId, Message) :-
     (   hook_deliver_message(Pid, ThreadId, Message)
     ->  true
-    ;   best_effort_if_gone(thread_send_message(ThreadId, Message))
+    ;   catch(thread_send_message(ThreadId, Message),
+              error(existence_error(_,_), _),
+              undelivered_event(Pid, Message))
+    ).
+
+undelivered_event(Pid, Message) :-
+    (   node_events_on
+    ->  event_self(From),
+        (   catch(canonical_pid(Pid, Target), _, fail)
+        ->  true
+        ;   Target = Pid
+        ),
+        node_event(undelivered(From, Target, Message))
+    ;   true
     ).
 
 send(Pid, Message, Options) :-
