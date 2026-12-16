@@ -143,53 +143,6 @@ Architecture per connection:
     forget_io_endpoints_for_target/1
 ]).
 
-% ACTOR-only, read-once inspection payloads. The WebSocket carries the
-% ordering reference. HTTP cannot spawn, send or look up a chart by PID.
-:- http_handler(root(statechart_inspection), inspection_post, [method(post)]).
-:- dynamic inspection_http/2, inspection_payload/6.
-
-inspection_post(Request) :-
-    ( ip_access_denied(Request)
-    -> reply_json_dict(json{type:error}, [status(403)])
-    ;  with_node_request_context(Request, inspection_request(Request))
-    ).
-
-inspection_request(Request) :-
-    catch((profile_check_route(ws), ws_require_allowed_origin(Request),
-           node_auth:request_principal(Request, Principal),
-           require_route_access(Principal, ws)), Error, true),
-    ( nonvar(Error) -> ws_profile_error_reply(Error)
-    ; principal_id(Principal, Owner),
-      node_runtime_state:current_node_port(Port),
-      ( memberchk(content_length(Size), Request), Size =< 256,
-        catch(http_read_json_dict(Request, Dict), _, fail),
-        is_dict(Dict), get_dict(ref, Dict, Ref), string(Ref), string_length(Ref, 64),
-        once(retract(inspection_payload(Ref, Port, Owner, _, Deadline, Event))),
-        get_time(Now), Now < Deadline
-      -> format('Cache-Control: no-store~n'), reply_json_dict(Event)
-      ;  reply_json_dict(json{type:error, data:"Inspection event unavailable"}, [status(404)])
-      )
-    ).
-
-% Fall back to inline delivery under pressure. One relay writes per queue.
-inspection_reference(Queue, Message, Ref) :-
-    inspection_http(Queue, Owner),
-    nonvar(Message), Message = terminal_output(_, statechart_trace(Trace)),
-    nonvar(Trace), functor(Trace, Name, _),
-    memberchk(Name, [datamodel_snapshot, guard_result, transition_fired,
-                     chart_invoked, macrostep_complete]),
-    answer_to_json(Message, Event),
-    string_length(Event.data, Length), Length =< 65536,
-    get_time(Now),
-    forall((inspection_payload(Key, _, _, Queue, End, _), End =< Now),
-           retractall(inspection_payload(Key, _, _, Queue, _, _))),
-    aggregate_all(count, inspection_payload(_, _, _, Queue, _, _), Count),
-    Count < 128,
-    node_runtime_state:current_node_port(Port),
-    crypto_n_random_bytes(32, Bytes), hex_bytes(Hex, Bytes), atom_string(Hex, Ref),
-    Deadline is Now+30,
-    assertz(inspection_payload(Ref, Port, Owner, Queue, Deadline, Event)).
-
 :- http_handler(root(ws), ws_handler, [spawn([]), id(ws)]).
 
 
@@ -202,7 +155,7 @@ inspection_reference(Queue, Message, Ref) :-
 :- dynamic ws_pending_prompt/3.
 :- dynamic ws_actor_owner/2.
 :- dynamic ws_actor_kind/2.
-:- dynamic ws_connection_meta/2, ws_http_owner/2.
+:- dynamic ws_connection_meta/2.
 :- dynamic ws_answer_terms/1.        % connection whose peer wants `term` fields
 :- dynamic ws_browser_connection/2.
 :- dynamic ws_browser_monitor/3.
@@ -308,10 +261,6 @@ ws_handler_open(Request, NodePort) :-
         Request,
         catch((   profile_check_route(ws),
                   ws_require_allowed_origin(Request),
-                  % Anonymous WS principals can be individualized. Bind
-                  % reads to the underlying HTTP identity plus the nonce.
-                  node_auth:request_principal(Request, Base),
-                  principal_id(Base, HttpOwner),
                   ws_principal(Request, Principal),
                   require_route_access(Principal, ws)
               ),
@@ -322,7 +271,7 @@ ws_handler_open(Request, NodePort) :-
     ->  request_client_meta(Request, Principal, ClientMeta),
         peer_answer_terms(Request, AnswerTerms),
         http_upgrade_to_websocket(
-            ws_main(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner),
+            ws_main(NodePort, Principal, ClientMeta, AnswerTerms),
             [subprotocols(['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],
             Request
         )
@@ -475,15 +424,15 @@ peer_answer_terms(Request, true) :-
     !.
 peer_answer_terms(_, false).
 
-%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +HttpOwner, +WebSocket) is det.
+%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +WebSocket) is det.
 %
 %   Per-connection main: create queue, start relay, run reader loop.
-ws_main(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner, WebSocket) :-
+ws_main(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket) :-
     with_node_port_context(NodePort,
         node_lifetime:with_websocket_lease(WebSocket,
-            node_ws:ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner, WebSocket))).
+            node_ws:ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket))).
 
-ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner, WebSocket) :-
+ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket) :-
     with_node_port_context(
         NodePort,
         (
@@ -492,7 +441,6 @@ ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner, WebSocket
             Namespace = ws_client(NamespaceId),
             put_dict(_{connection_id:NamespaceId}, ClientMeta, ConnectionMeta),
             assertz(ws_connection_meta(Queue, ConnectionMeta)),
-            assertz(ws_http_owner(Queue, HttpOwner)),
             (   AnswerTerms == true
             ->  assertz(ws_answer_terms(Queue))
             ;   true
@@ -595,9 +543,6 @@ answer_term_text(error(_Pid, Error), Text) :-
 
 % Queue-targeted correlated answers use additive metadata. Native actor
 % targets receive the same envelope through the ordinary actor-term transport.
-ws_relay_message(WebSocket, Queue, Message) :-
-    inspection_reference(Queue, Message, Ref), !,
-    ws_send(WebSocket, json(json{type:inspection_ref, ref:Ref})).
 ws_relay_message(WebSocket, Queue, Message0) :-
     portable_answer(Message0, Message),
     Message0 \== Message,
@@ -875,11 +820,6 @@ ws_action_toplevel_spawn(Dict, Queue, Principal) :-
             ),
             set_isotope_session_trace(Pid, TraceEnabled),
             ( Inspect == true -> node_session:enable_chart_inspection(Pid) ; true ),
-            ( Inspect == true, get_dict(inspection_transport, Dict, "http"),
-              ws_http_owner(Queue, Owner), \+ inspection_http(Queue, _)
-            -> assertz(inspection_http(Queue, Owner))
-            ;  true
-            ),
             assertz(ws_actor(Queue, Pid)),
             remember_ws_actor_metadata(Pid, Queue, Principal, session),
             commit_ws_actor_capacity(Reservation, Pid),
@@ -1405,9 +1345,6 @@ ws_cleanup(Queue, RelayThread, ConnectionMeta) :-
     ;   catch(thread_join(RelayThread, _), _, true)
     ),
     retractall(ws_pending_prompt(Queue, _, _)),
-    retractall(inspection_http(Queue, _)),
-    retractall(inspection_payload(_, _, _, Queue, _, _)),
-    retractall(ws_http_owner(Queue, _)),
     retractall(ws_connection_meta(Queue, _)),
     retractall(ws_answer_terms(Queue)),
     retractall(ws_browser_connection(_, Queue)),
