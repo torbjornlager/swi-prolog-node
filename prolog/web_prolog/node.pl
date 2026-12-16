@@ -1640,7 +1640,11 @@ node_info_page_1(Request) :-
     ( current_node_value(ws_allowed_origins, WSAllowedOrigins) -> true ; WSAllowedOrigins = [] ),
     node_info_engine(Implementation, Version),
     node_info_description(Description),
+    ( memberchk(Profile, [workbench,actor]),
+      node_builtin_policy:builtin_family_enabled(actor, statechart)
+    -> Inspection = true ; Inspection = false ),
     Info = json{
+        statechart_inspection:Inspection,
         self_url:SelfURL,
         implementation:Implementation,
         version:Version,

@@ -793,6 +793,10 @@ ws_action_toplevel_spawn(Dict, Queue, Principal) :-
     ws_parse_spawn_options(Dict, UserOptions),
     toplevel_actors:validate_toplevel_spawn_options(UserOptions, public),
     ws_get_spawn_trace_enabled(Dict, TraceEnabled),
+    ( get_dict(statechart_inspection, Dict, RawInspect)
+    -> ws_parse_enabled_atom(RawInspect, Inspect)
+    ;  Inspect = false
+    ),
     require_source_options_access(Principal, UserOptions),
     sandbox_prepare_source_options(EffectiveProfile, node_ws,
                                    UserOptions, PreparedOptions),
@@ -815,6 +819,7 @@ ws_action_toplevel_spawn(Dict, Queue, Principal) :-
             ;   true
             ),
             set_isotope_session_trace(Pid, TraceEnabled),
+            ( Inspect == true -> node_session:enable_chart_inspection(Pid) ; true ),
             assertz(ws_actor(Queue, Pid)),
             remember_ws_actor_metadata(Pid, Queue, Principal, session),
             commit_ws_actor_capacity(Reservation, Pid),

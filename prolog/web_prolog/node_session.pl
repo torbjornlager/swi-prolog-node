@@ -7,6 +7,8 @@
     remember_isotope_session_profile/2,
     remember_isotope_session_namespace/2,
     set_isotope_session_trace/2,
+    enable_chart_inspection/1,
+    chart_inspection_enabled/1,
     isotope_session_trace_enabled/1,
     is_client_session_pid/1,
     with_isotope_session_public_execution_profile/2,
@@ -57,6 +59,7 @@ Session lifecycle and queue/message normalization for node ISOTOPE endpoints.
 :- dynamic isotope_session_owner/2.
 :- dynamic isotope_session_ended/3.      % SessionPid, OwnerId, EndedAt
 :- dynamic isotope_session_trace/1.
+:- dynamic chart_inspection/1.
 :- dynamic isotope_ready/1.
 :- dynamic isotope_pending_prompt/2.
 :- dynamic isotope_event_waiter/2.
@@ -212,6 +215,16 @@ remember_isotope_session_namespace(Pid, Namespace) :-
         )).
 
 
+% Inspection is a spawn default for charts created directly by this session.
+% It never overrides an explicit chart option or enables a disabled trace.
+enable_chart_inspection(Pid0) :-
+    session_pid_key(Pid0, Pid),
+    assertz(chart_inspection(Pid)).
+
+chart_inspection_enabled(Pid0) :-
+    session_pid_key(Pid0, Pid),
+    chart_inspection(Pid).
+
 %!  set_isotope_session_trace(+Pid, +Enabled) is det.
 %
 %   Remember whether statechart trace output is enabled for the given client
@@ -293,6 +306,7 @@ reset_isotope_session(SessionPid) :-
         forall(retract(isotope_session_owner(SessionPid, OwnerId)),
                remember_ended_session(SessionPid, OwnerId))),
     retractall(isotope_session_trace(SessionPid)),
+    retractall(chart_inspection(SessionPid)),
     retractall(isotope_ready(SessionPid)),
     with_mutex(isotope_event_waiters, retractall(isotope_call_running(SessionPid))),
     clear_isotope_prompt(SessionPid),

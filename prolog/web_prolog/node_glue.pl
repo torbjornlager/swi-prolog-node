@@ -217,6 +217,12 @@ actors:hook_spawn_commit(Context, Pid) :-
 actors:hook_spawn_abort(Context) :-
     node_ws:abort_inherited_ws_actor_spawn(Context).
 
+% Resolve inspection in the spawning session, before entering the child.
+:- multifile statechart_actor:hook_inspect_charts/0.
+statechart_actor:hook_inspect_charts :-
+    actors:self(Pid),
+    node_session:chart_inspection_enabled(Pid).
+
 %  Sandbox the goals a statechart embeds in its <onentry>/<onexit>/<go>
 %  scripts and transition conditions.  The interpreter runs these in its
 %  private actor module.  For a chart spawned by an untrusted client, the

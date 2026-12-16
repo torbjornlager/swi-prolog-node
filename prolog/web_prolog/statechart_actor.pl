@@ -112,6 +112,8 @@ inject_statechart_io_prelude :-
 :- initialization(inject_statechart_io_prelude, now).
 
 
+:- multifile hook_inspect_charts/0.
+
 %!  statechart_spawn(-Pid, +Options) is det.
 %
 %   Spawn a statechart interpreter actor.
@@ -139,7 +141,10 @@ statechart_spawn(Pid, OptionsSpec) :-
     exclude(is_statechart_spawn_local_option, Options0, Options1),
     select_option(trace(Trace), Options1, Options2, true),
     validate_statechart_trace(Trace),
-    select_option(inspect(Inspect), Options2, Options3, false),
+    ( select_option(inspect(Inspect), Options2, Options3) -> true
+    ; Options3 = Options2,
+      ( hook_inspect_charts -> Inspect = true ; Inspect = false )
+    ),
     statechart_spawn_source(Options3, SourceGoal0, SpawnOptions0),
     ( Inspect == true -> Mode = inspect(Trace) ; Mode = Trace ),
     traced_statechart_source_goal(Mode, SourceGoal0, SourceGoal),
