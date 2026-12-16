@@ -5351,6 +5351,36 @@ test(statechart_executable_content_uses_n5_shared_db_overlay) :-
         )
     ).
 
+test(inspection_http_owner_and_replay) :-
+    alice_full_principal_option(AlicePolicy),
+    bob_session_user_option(BobPolicy),
+    principal_headers("alice", Alice),
+    principal_headers("bob", Bob),
+    with_node_server_options([auth(private), AlicePolicy, BobPolicy], URI,
+        setup_call_cleanup(
+            ws_open_headers(URI, Alice, WS),
+            ( ws_send_json(WS, json{command:toplevel_spawn, options:"[session(true)]",
+                                    statechart_inspection:true, inspection_transport:"http"}),
+              ws_receive_json(WS, Spawned),
+              XML = '<statechart version="0.2" initial="s"><datamodel>value(42).</datamodel><state id="s"/></statechart>',
+              format(string(Goal), 'statechart_spawn(Pid,[src_text(~q)])', [XML]),
+              ws_send_json(WS, json{command:toplevel_call, pid:Spawned.pid, goal:Goal}),
+              ws_receive_json_until_expected_types(WS, ["inspection_ref","statechart_trace"], Replies),
+              once((member(R, Replies), R.type == "inspection_ref")),
+              once((member(T, Replies), T.type == "statechart_trace")),
+              atom_concat(URI, '/statechart_inspection', URL),
+              Body = json{ref:R.ref},
+              read_json_post_status_headers(URL, Bob, Body, Denied, _),
+              assertion(Denied == 404),
+              read_json_post_headers(URL, Alice, Body, Snapshot),
+              assertion(Snapshot.pid == T.pid),
+              assertion(Snapshot.type == "statechart_trace"),
+              assertion(sub_string(Snapshot.data, _, _, _, "value(42).")),
+              read_json_post_status_headers(URL, Alice, Body, Replay, _),
+              assertion(Replay == 404)
+            ),
+            catch(ws_close(WS, 1000, done), _, true))).
+
 test(ws_statechart_spawn_automatically_emits_trace,
      true(TraceData \== "")) :-
     with_node_server_options([auth(dev)], URI,

@@ -174,7 +174,7 @@ inspection_request(Request) :-
 % Fall back to inline delivery under pressure. One relay writes per queue.
 inspection_reference(Queue, Message, Ref) :-
     inspection_http(Queue, Owner),
-    Message = terminal_output(_, statechart_trace(Trace)),
+    nonvar(Message), Message = terminal_output(_, statechart_trace(Trace)),
     nonvar(Trace), functor(Trace, Name, _),
     memberchk(Name, [datamodel_snapshot, guard_result, transition_fired,
                      chart_invoked, macrostep_complete]),
@@ -308,6 +308,8 @@ ws_handler_open(Request, NodePort) :-
         Request,
         catch((   profile_check_route(ws),
                   ws_require_allowed_origin(Request),
+                  % Anonymous WS principals can be individualized. Bind
+                  % reads to the underlying HTTP identity plus the nonce.
                   node_auth:request_principal(Request, Base),
                   principal_id(Base, HttpOwner),
                   ws_principal(Request, Principal),
@@ -473,7 +475,7 @@ peer_answer_terms(Request, true) :-
     !.
 peer_answer_terms(_, false).
 
-%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +WebSocket) is det.
+%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +HttpOwner, +WebSocket) is det.
 %
 %   Per-connection main: create queue, start relay, run reader loop.
 ws_main(NodePort, Principal, ClientMeta, AnswerTerms, HttpOwner, WebSocket) :-

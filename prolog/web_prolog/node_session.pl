@@ -115,6 +115,7 @@ actors:hook_terminal_stream(Queue) :- node_session:isotope_session(_, Queue).
 %  administrative halt cleans the rows before the asynchronous stop arrives.
 actors:hook_stop(Pid0) :-
     session_pid_key(Pid0, Pid),
+    retractall(chart_inspection(Pid)),
     isotope_session(Pid, Queue),
     clear_isotope_prompt(Pid),
     (   actors:exit_reason(Pid0, Reason0)
