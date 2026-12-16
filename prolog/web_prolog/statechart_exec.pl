@@ -108,6 +108,7 @@ interpret_parsed(Root) :-
     initial_state(Root, Initial),
     with_internal_queue((
         initialise_event_processing,
+        statechart_inspection:snapshot,
         enter_states([t(dummy, [Initial], [])]),
         catch(
             main_event_loop,
@@ -123,7 +124,8 @@ interpret_parsed(Root) :-
 main_event_loop :-
     (   statechart_actor:running
     ->  main_event_loop_2
-    ;   exit_interpreter,
+    ;   complete_macrostep,
+        exit_interpreter,
         debug(statechart_actor(info),
               '*** End of processing (a down message was sent to parent)\n', [])
     ).
@@ -149,7 +151,8 @@ main_event_loop_2 :-
         retractall(statechart_actor:states_to_invoke(_)),
         assertz(statechart_actor:states_to_invoke([])),
         main_event_loop
-    ;   receive({Event -> true}),
+    ;   complete_macrostep,
+        receive({Event -> true}),
         trace_external_event(Event),
         debug(statechart_actor(event), '   Ext. event: ~p', [Event]),
         (   nonvar(Event), Event = '$stop'(From), ground(From)
@@ -161,6 +164,10 @@ main_event_loop_2 :-
             main_event_loop(Event)
         )
     ).
+
+complete_macrostep :-
+    statechart_inspection:snapshot,
+    statechart_inspection:emit(macrostep_complete).
 
 main_event_loop(Event) :-
     (   select_transitions(Event, EnabledTransitions)
@@ -245,9 +252,9 @@ select_transitions(Event, EnabledTransitions) :-
             ),
             EnabledTransitions0),
     EnabledTransitions0 \= [],
-    dedup(EnabledTransitions0, EnabledTransitions1),
-    remove_conflicting_transitions(EnabledTransitions1, EnabledTransitions),
-    maplist(trace_transition, EnabledTransitions).
+    dedup_selected(EnabledTransitions0, [], EnabledTransitions1),
+    remove_conflicting_transitions(EnabledTransitions1, Selected),
+    maplist(trace_transition, Selected, EnabledTransitions).
 
 select_after_transition(Source, Key, Ref, [Transition]) :-
     statechart_actor:after_timer(Source, Key, Ref),
@@ -255,28 +262,42 @@ select_after_transition(Source, Key, Ref, [Transition]) :-
     member(State, Configuration),
     is_atomic(State),
     ancestor(State, null, Source),
-    statechart_actor:after_transition(Source, Key, _Delay,
-                                      Condition, Targets, Actions),
-    evaluate_condition(Condition),
-    Transition = t(Source, Targets, Actions),
-    trace_transition(Transition),
+    clause(statechart_actor:after_transition(Source, Key, _Delay,
+                                             Condition, Targets, Actions), true, RefId),
+    traced_condition(Source, RefId, Condition, Index),
+    trace_transition(selected(t(Source, Targets, Actions), Index), Transition),
     !.
 
-select_transition(null, State, t(Ancestor, Targets, Actions)) :-
+select_transition(Event, State, selected(t(Ancestor, Targets, Actions), Index)) :-
+    ( Event == null -> Trigger = '' ; Trigger = Event ),
     ancestor(State, null, Ancestor),
-    statechart_actor:transition(Ancestor, '', Condition, Targets, Actions),
-    evaluate_condition(Condition).
-select_transition(Event, State, t(Ancestor, Targets, Actions)) :-
-    Event \== null,
-    ancestor(State, null, Ancestor),
-    statechart_actor:transition(Ancestor, Event, Condition, Targets, Actions),
-    evaluate_condition(Condition).
+    clause(statechart_actor:transition(Ancestor, Trigger, Condition, Targets, Actions),
+           true, Ref),
+    traced_condition(Ancestor, Ref, Condition, Index).
 
-trace_transition(t(State, Targets, _)) :-
+traced_condition(State, Ref, Condition, Index) :-
+    statechart_inspection:transition_index(State, Ref, Index),
+    ( evaluate_condition(Condition)
+    -> statechart_inspection:emit(guard_result(State, Index, true))
+    ;  statechart_inspection:emit(guard_result(State, Index, false)), fail
+    ).
+
+% Source indices must not affect parallel selection or unification.
+dedup_selected([], _, []).
+dedup_selected([selected(T,I)|Rest], Seen, Result) :-
+    ( memberchk(T, Seen)
+    -> dedup_selected(Rest, Seen, Result)
+    ;  Result = [selected(T,I)|Tail],
+       dedup_selected(Rest, [T|Seen], Tail)
+    ).
+
+trace_transition(selected(T, Index), T) :-
+    T = t(State, Targets, _),
     statechart_actor:configuration(Configuration),
     transition_exit_set(t(State, Targets, []), Configuration, ExitSet),
     compute_entry_set([t(State, Targets, [])], EntrySet),
     trace_emit(transition(State, Targets, ExitSet, EntrySet)),
+    statechart_inspection:emit(transition_fired(State, Index)),
     debug(statechart_actor(info),
           '   Transition: ~p => ~p (exit ~p, enter ~p)',
           [State, Targets, ExitSet, EntrySet]).
@@ -311,7 +332,7 @@ transition_exit_set(t(Source, Targets, _), Configuration, ExitSet) :-
                 ExitSet)
     ).
 
-conflict(Transition1, Transition2, Configuration) :-
+conflict(selected(Transition1,_), selected(Transition2,_), Configuration) :-
     transition_exit_set(Transition1, Configuration, ExitSet1),
     ExitSet1 \= [],
     transition_exit_set(Transition2, Configuration, ExitSet2),
@@ -327,18 +348,18 @@ intersects([_|States], Set) :-
 preempted_by_any(Transition, Selected, Configuration) :-
     member(Other, Selected),
     conflict(Transition, Other, Configuration),
-    Transition = t(Source, _, _),
-    Other = t(OtherSource, _, _),
+    Transition = selected(t(Source, _, _), _),
+    Other = selected(t(OtherSource, _, _), _),
     \+ is_descendant(Source, OtherSource),
     !.
 
 remove_preempted(Transition, Selected, Configuration, Filtered) :-
-    Transition = t(Source, _, _),
+    Transition = selected(t(Source, _, _), _),
     exclude(preempted_by(Transition, Configuration, Source), Selected, Filtered).
 
 preempted_by(Transition, Configuration, Source, Other) :-
     conflict(Transition, Other, Configuration),
-    Other = t(OtherSource, _, _),
+    Other = selected(t(OtherSource, _, _), _),
     is_descendant(Source, OtherSource).
 
 remove_conflicting_transitions(Transitions0, Transitions) :-

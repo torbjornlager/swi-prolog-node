@@ -67,6 +67,7 @@ statechart actor interpreter. The runtime state itself lives in
 
 %!  clean is det.
 clean :-
+    statechart_inspection:reset,
     cancel_all_after_transitions,
     destroy_internal_queues,
     retractall(statechart_actor:state(_, _)),
@@ -373,10 +374,12 @@ invoke(State) :-
     enqueue_internal_event(spawned(Pid)),
     fail.
 invoke(State) :-
-    statechart_actor:to_be_invoked(State, statechart, Options),
+    call_nth(statechart_actor:to_be_invoked(State, statechart, Options), N),
     execution_source_module(statechart_actor, SourceModule),
     statechart_actor:statechart_spawn(Pid, SourceModule:Options),
     emit_trace(invoked(statechart, Pid, State)),
+    Index is N-1,
+    statechart_inspection:emit(chart_invoked(State, Index, Pid)),
     debug(statechart_actor(invoke), '      Invoked: statechart ~p at ~p', [Pid, State]),
     assertz(statechart_actor:invoked(State, Pid)),
     enqueue_internal_event(spawned(Pid)),
@@ -457,6 +460,7 @@ script(Goal) :-
           ; Result = failure),
           Error,
           ( control_guard:rethrow_reserved(Error), Result = exception(Error) )),
+    statechart_inspection:snapshot,
     debug(statechart_actor(execute), '    Execution: ~p', [Goal]),
     (   Result == success
     ->  true

@@ -914,6 +914,82 @@ test(runtime_statechart_trace_routes_through_client_session_automatically) :-
               true)
     ).
 
+chart_events(Pid, Events) :-
+    receive({
+        terminal_output(Pid, statechart_trace(Event)) ->
+            Events = [Event|Rest], chart_events(Pid, Rest);
+        down(Pid, _) -> Events = [];
+        down(Pid, _, _) -> Events = []
+    }, [timeout(3), on_timeout(fail)]).
+
+test(runtime_inspection) :-
+    XML = '<statechart version="0.2" initial="s"><datamodel>checks(0). check :- retract(checks(N)), M is N+1, assertz(checks(M)). danger :- throw(called).</datamodel><state id="s"><go if="fail"/><go if="check" to="f"/></state><final id="f"/></statechart>',
+    once(statechart_spawn(Pid, [src_text(XML), inspect(true), monitor(true)])),
+    once(chart_events(Pid, Events)),
+    assertion(Events = [datamodel_snapshot([s,f],[data('#root',['checks(0).'|_],false)])|_]),
+    assertion(append(_, [guard_result(s,0,false),guard_result(s,1,true),
+                         transition(s,[f],_,_),transition_fired(s,1)|_], Events)),
+    assertion(append(_, [datamodel_snapshot(_, [data('#root',['checks(1).'|_],false)]),
+                         macrostep_complete], Events)).
+
+test(runtime_inspection_examples) :-
+    test_asset_file('examples/statecharts/08 closure.xml', Closure),
+    test_asset_file('examples/statecharts/09 gcd.xml', GCD),
+    once(statechart_spawn(A, [src_uri(GCD), inspect(true), monitor(true)])),
+    once(statechart_spawn(B, [src_uri(Closure), inspect(true), monitor(true)])),
+    send(A, integers([25,10,15,30])),
+    once(chart_events(B, ClosureEvents)),
+    once(chart_events(A, GCDEvents)),
+    findall(F, member(datamodel_snapshot(_, [data('#root',F,false)]), ClosureEvents), Steps),
+    maplist(length, Steps, Sizes),
+    assertion(Sizes == [3,4,5,6]),
+    assertion(last(Steps, ['p(a,b).','p(b,c).','p(c,d).','p(a,c).','p(b,d).','p(a,d).'])),
+    findall(F, member(datamodel_snapshot(_, [data('#root',F,false)]), GCDEvents), Values),
+    assertion(Values = [[]|_]),
+    assertion(last(Values, ['int(5).','int(5).','int(5).','int(5).'])),
+    assertion(last(GCDEvents, macrostep_complete)).
+
+test(runtime_inspection_delayed) :-
+    XML = '<statechart version="0.2" initial="s"><state id="s"><datamodel>local(1).</datamodel><go on="skip"/><go after="0.01" to="f"/></state><final id="f"/></statechart>',
+    once(statechart_spawn(Pid, [src_text(XML), inspect(true), monitor(true)])),
+    once(chart_events(Pid, Events)),
+    assertion(memberchk(datamodel_snapshot([s,f],[data(s,['local(1).'],false)]), Events)),
+    assertion(memberchk(transition_fired(s,1), Events)).
+
+test(runtime_inspection_opt_in) :-
+    XML = '<statechart version="0.2" initial="s"><datamodel>value(1).</datamodel><state id="s"><go to="f"/></state><final id="f"/></statechart>',
+    once(statechart_spawn(A, [src_text(XML), monitor(true)])),
+    once(chart_events(A, Ordinary)),
+    assertion(Ordinary = [configuration(_),transition(s,[f],_,_),microstep(_,_),configuration(_)]),
+    once(statechart_spawn(B, [src_text(XML), monitor(true), inspect(true), trace(false)])),
+    once(chart_events(B, Silent)),
+    assertion(Silent == []).
+
+test(runtime_inspection_invocation) :-
+    XML = '<statechart version="0.2" initial="s"><state id="s"><spawn type="statechart"><![CDATA[<statechart version="0.2" initial="idle"><state id="idle"/></statechart>]]></spawn><go on="spawned(_)" to="f"/></state><final id="f"/></statechart>',
+    once(statechart_spawn(Pid, [src_text(XML), inspect(true), monitor(true)])),
+    once(chart_events(Pid, Events)),
+    assertion(append(_, [invoked(statechart,Child,s),chart_invoked(s,0,Child)|_], Events)).
+
+test(runtime_inspection_parallel) :-
+    XML = '<statechart version="0.2" initial="p"><parallel id="p"><state id="a"><go on="tick"/></state><state id="b"><go on="tick"/></state></parallel><final id="f"/></statechart>',
+    once(statechart_spawn(Pid, [src_text(XML), inspect(true), monitor(true)])),
+    setup_call_cleanup(true,
+        ( send(Pid, tick),
+          receive({terminal_output(Pid,statechart_trace(transition_fired(a,0))) -> true},
+                  [timeout(2),on_timeout(fail)]),
+          receive({terminal_output(Pid,statechart_trace(transition_fired(b,0))) -> true},
+                  [timeout(2),on_timeout(fail)])
+        ),
+        catch(exit(Pid, stop), _, true)).
+
+test(runtime_inspection_supplemental_source) :-
+    XML = '<statechart version="0.2" initial="s"><datamodel>:- dynamic private_value/1. visible(yes).</datamodel><state id="s"><go to="f"/></state><final id="f"/></statechart>',
+    once(statechart_spawn(Pid, [src_text(XML), src_list([private_value(secret)]),
+                                inspect(true), monitor(true)])),
+    once(chart_events(Pid, Events)),
+    assertion(Events = [datamodel_snapshot(_, [data('#root',['visible(yes).'],false)])|_]).
+
 test(runtime_statechart_trace_false_suppresses_trace) :-
     setup_call_cleanup(
         statechart_spawn(Pid, [src_text("<statechart version=\"0.2\" initial=\"s\"><state id=\"s\"/></statechart>"),

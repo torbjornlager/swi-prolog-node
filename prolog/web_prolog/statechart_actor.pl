@@ -34,6 +34,7 @@ into dedicated helper modules to keep the public actor module compact.
     log/1
 ]).
 :- use_module(statechart_exec, []).
+:- use_module(statechart_inspection, []).
 :- use_module(isolation, [
     execution_source_module/2,
     load_source_text/3
@@ -122,16 +123,26 @@ inject_statechart_io_prelude :-
 %
 %   `src_list/1` and `src_predicates/1` are supplemental Prolog sources
 %   loaded into the statechart actor's private module.
+%
+%   Add inspect(true) for datamodel_snapshot(IDs, Data), guard_result(State,
+%   Index, Bool), transition_fired(State, Index), chart_invoked(State, Index,
+%   ChildPid) and macrostep_complete on the normal statechart_trace channel.
+%   Indices are zero-based within each state. Data contains complete
+%   data(Owner, ClauseTexts, false) blocks, with '#root' for the root.
+%   Inspection defaults to false. trace(false) suppresses all trace output.
 statechart_spawn(Pid, OptionsSpec) :-
     strip_module(OptionsSpec, SourceModule, Options0),
     actors:validate_spawn_wrapper_options(Options0, runtime,
         statechart_actor:statechart_spawn/2,
-        [name=error:must_be(atom),trace=statechart_actor:validate_trace_option]),
+        [name=error:must_be(atom),trace=statechart_actor:validate_trace_option,
+         inspect=statechart_actor:validate_trace_option]),
     exclude(is_statechart_spawn_local_option, Options0, Options1),
     select_option(trace(Trace), Options1, Options2, true),
     validate_statechart_trace(Trace),
-    statechart_spawn_source(Options2, SourceGoal0, SpawnOptions0),
-    traced_statechart_source_goal(Trace, SourceGoal0, SourceGoal),
+    select_option(inspect(Inspect), Options2, Options3, false),
+    statechart_spawn_source(Options3, SourceGoal0, SpawnOptions0),
+    ( Inspect == true -> Mode = inspect(Trace) ; Mode = Trace ),
+    traced_statechart_source_goal(Mode, SourceGoal0, SourceGoal),
     ensure_statechart_source_module(SourceModule, SpawnOptions0, SpawnOptions),
     spawn_with_name(SourceGoal, Pid, SpawnOptions, Options0).
 
@@ -160,7 +171,9 @@ interpret_text_trace(Trace, Text) :-
     configure_trace(Trace),
     interpret_text(Text).
 
-configure_trace(Trace) :-
+configure_trace(Mode) :-
+    ( Mode = inspect(Trace) -> Inspect = true ; Trace = Mode, Inspect = false ),
+    statechart_inspection:configure(Trace, Inspect),
     retractall(trace_disabled),
     (   Trace == false
     ->  assertz(trace_disabled)
@@ -258,7 +271,7 @@ emit_trace(Event) :-
     \+ trace_disabled,
     !,
     (   trace_hook(Goal)
-    ->  catch(call(Goal, Event), Error,
+    ->  catch(ignore(call(Goal, Event)), Error,
               (control_guard:rethrow_reserved(Error), true))
     ;   true
     ),
@@ -312,34 +325,42 @@ enter_states(EnabledTransitions) :-
 
 
 load_datamodel(Children) :-
+    load_datamodel(statechart_actor, Children).
+
+load_datamodel(State, Children) :-
     execution_source_module(statechart_actor, Module),
     setup_call_cleanup(
         atom_to_memory_file(Children, Handle),
         setup_call_cleanup(
             open_memory_file(Handle, read, Stream),
-            read_source(Stream, Module),
+            read_source(State, Stream, Module),
             close(Stream)
         ),
         free_memory_file(Handle)
     ).
 
 
-read_source(Stream, Module) :-
+read_source(State, Stream, Module) :-
     read(Stream, Term),
-    read_source(Term, Stream, Module).
+    read_source(State, Term, Stream, Module).
 
-read_source(end_of_file, _Stream, _Module) :- !.
-read_source(Term, Stream, Module) :-
-    expand_and_assert(Term, Module),
-    read_source(Stream, Module).
+read_source(_, end_of_file, _Stream, _Module) :- !.
+read_source(State, Term, Stream, Module) :-
+    expand_and_assert(State, Term, Module),
+    read_source(State, Stream, Module).
 
 
-expand_and_assert(Term, Module) :-
+expand_and_assert(State, Term, Module) :-
     Module:expand_term(Term, ExpandedTerm),
     (   is_list(ExpandedTerm)
-    ->  maplist(assert_local(Module), ExpandedTerm)
-    ;   assert_local(Module, ExpandedTerm)
+    ->  maplist(assert_local(State, Module), ExpandedTerm)
+    ;   assert_local(State, Module, ExpandedTerm)
     ).
+
+
+assert_local(State, Module, Term) :-
+    statechart_inspection:declare_term(State, Module, Term),
+    assert_local(Module, Term).
 
 
 assert_local(Module, :-(Head, Body)) :- !,

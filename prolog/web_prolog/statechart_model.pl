@@ -215,9 +215,10 @@ model_generate_node(onentry, _Attrs, Children, Parent, _ID) :-
 model_generate_node(onexit, _Attrs, Children, Parent, _ID) :-
     children_to_actions(Children, Actions, []),
     model_assert(onexit(Parent, Actions)).
-model_generate_node(datamodel, _Attrs, Children, _Parent, _ID) :-
+model_generate_node(datamodel, _Attrs, Children, Parent, _ID) :-
+    statechart_inspection:block(Parent),
     (   children_text(Children, Text)
-    ->  statechart_actor:load_datamodel(Text)
+    ->  statechart_actor:load_datamodel(Parent, Text)
     ;   true
     ).
 
@@ -281,9 +282,11 @@ after_delay(Value, _Delay) :-
                         'the after attribute is a delay in seconds'))).
 
 assert_transition(event(Event), Parent, Cond, Targets, Actions) :-
-    model_assert(transition(Parent, Event, Cond, Targets, Actions)).
+    assertz(statechart_actor:transition(Parent, Event, Cond, Targets, Actions), Ref),
+    statechart_inspection:register_transition(Parent, Ref).
 assert_transition(after(Key, Delay), Parent, Cond, Targets, Actions) :-
-    model_assert(after_transition(Parent, Key, Delay, Cond, Targets, Actions)).
+    assertz(statechart_actor:after_transition(Parent, Key, Delay, Cond, Targets, Actions), Ref),
+    statechart_inspection:register_transition(Parent, Ref).
 
 
 children_to_actions([], [], _Bindings).
@@ -456,6 +459,7 @@ allowed_spawn_option(supervisor, period(Period)) :-
     number(Period), Period > 0.
 allowed_spawn_option(supervisor, name(Name)) :- atomic(Name).
 allowed_spawn_option(statechart, name(Name)) :- atomic(Name).
+allowed_spawn_option(statechart, inspect(Bool)) :- boolean_value(Bool).
 allowed_spawn_option(statechart, trace(Bool)) :- boolean_value(Bool).
 
 source_text_type(Type) :- prolog_source_type(Type), !.
