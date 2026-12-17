@@ -34,6 +34,7 @@ Architecture per connection:
 :- use_module(library(apply)).
 :- use_module(library(option)).
 :- use_module(node_lifetime, []).
+:- use_module(node_session_events, []).
 :- use_module(library(crypto)).
 
 :- use_module(actor_api, [
@@ -562,6 +563,8 @@ ws_relay_message(WebSocket, Queue, down(Pid, Ref, Reason)) :- !,
     ws_forget_prompt(Queue, Pid),
     ws_relay_message(WebSocket, down(Pid, Ref, Reason)).
 
+ws_relay_message(WebSocket, _, '$session_event'(Frame)) :-
+    !, atom_json_dict(Text, Frame, []), ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, _Queue, '$toplevel_reply'(Ref, Answer)) :-
     !,
     answer_to_json(Answer, JSON0),
@@ -793,6 +796,10 @@ ws_action_toplevel_spawn(Dict, Queue, Principal) :-
     ws_parse_spawn_options(Dict, UserOptions),
     toplevel_actors:validate_toplevel_spawn_options(UserOptions, public),
     ws_get_spawn_trace_enabled(Dict, TraceEnabled),
+    ( get_dict(session_actor_events, Dict, RawEvents)
+    -> ws_parse_enabled_atom(RawEvents, Events)
+    ;  Events = false
+    ),
     ( get_dict(statechart_inspection, Dict, RawInspect)
     -> ws_parse_enabled_atom(RawInspect, Inspect)
     ;  Inspect = false
@@ -819,6 +826,7 @@ ws_action_toplevel_spawn(Dict, Queue, Principal) :-
             ;   true
             ),
             set_isotope_session_trace(Pid, TraceEnabled),
+            ( Events == true -> node_session_events:subscribe(Pid, Queue) ; true ),
             ( Inspect == true -> node_session:enable_chart_inspection(Pid) ; true ),
             assertz(ws_actor(Queue, Pid)),
             remember_ws_actor_metadata(Pid, Queue, Principal, session),
@@ -1332,6 +1340,7 @@ ws_spawn_io_target(_Dict, Queue, _Principal, Queue).
 %
 %   Tear down all state for a closed WebSocket connection.
 ws_cleanup(Queue, RelayThread, ConnectionMeta) :-
+    node_session_events:disconnect(Queue),
     node_execution_context:close_client_connection(Queue),
     close_browser_io(Queue),
     forall(

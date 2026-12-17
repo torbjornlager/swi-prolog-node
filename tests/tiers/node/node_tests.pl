@@ -3646,6 +3646,63 @@ test(ws_send_to_other_connections_registered_name_is_rejected,
             )
         )).
 
+% Two toplevels can share both the connection and the public principal.
+% The negative cases are fenced by a success on that same FIFO relay.
+event_root(WS, Opt, Pid) :-
+    Base = json{command:toplevel_spawn, options:"[session(true)]"},
+    ( Opt == default -> Command = Base ; Command = Base.put(session_actor_events, Opt) ),
+    ws_send_json(WS, Command),
+    ws_receive_json(WS, Spawn),
+    assertion(Spawn.type == "spawned"),
+    Pid = Spawn.pid.
+
+event_call(WS, Pid, Goal, Events) :-
+    ws_send_json(WS, json{command:toplevel_call, pid:Pid, goal:Goal, options:"[limit(1)]"}),
+    call_with_time_limit(5, event_reply(WS, Events)).
+
+event_reply(WS, Events) :-
+    ws_receive_json(WS, Frame),
+    (   Frame.type == "actor_event"
+    ->  Events = [Frame|More], event_reply(WS, More)
+    ;   assertion(Frame.type == "success"), Events = []
+    ).
+
+test(session_events_distinct_roots_same_socket) :-
+    with_node_server_options([auth(open)], URI,
+        setup_call_cleanup(ws_open(URI, WS),
+            ( event_root(WS, true, A),
+              event_root(WS, true, B),
+              event_call(WS, A, "self(Me),send(Me,first)", [First]),
+              number_string(A, SA), number_string(B, SB),
+              assertion(First.session == SA), assertion(First.text == "first"),
+              format(string(Cross), "send(~w,cross_session)", [B]),
+              event_call(WS, A, Cross, []),
+              event_call(WS, B, "self(Me),send(Me,second)", [Second]),
+              assertion(Second.session == SB), assertion(Second.text == "second")
+            ), ws_close(WS, 1000, "done"))).
+
+test(session_events_exclude_cross_socket_messages) :-
+    with_node_server_options([auth(open)], URI,
+        setup_call_cleanup(ws_open(URI, Left),
+            setup_call_cleanup(ws_open(URI, Right),
+                ( event_root(Left, true, A),
+                  event_root(Right, true, B),
+                  format(string(Send), "send(~w,cross_socket)", [B]),
+                  event_call(Left, A, Send, []),
+                  event_call(Right, B, "receive({cross_socket -> true})", []),
+                  event_call(Left, A, "true", [])
+                ), ws_close(Right, 1000, "done")),
+            ws_close(Left, 1000, "done"))).
+
+test(session_events_opt_in_only) :-
+    with_node_server_options([auth(open)], URI,
+        setup_call_cleanup(ws_open(URI, WS),
+            ( event_root(WS, true, _),
+              forall(member(Opt, [default,false]),
+                     (event_root(WS, Opt, Pid),
+                      event_call(WS, Pid, "self(Me),send(Me,private)", [])))
+            ), ws_close(WS, 1000, "done"))).
+
 test(ws_toplevel_spawn_session_defaults_to_false,
      true((FirstType == "success",
            SecondType == "error",

@@ -1643,8 +1643,10 @@ node_info_page_1(Request) :-
     ( memberchk(Profile, [workbench,actor]),
       node_builtin_policy:builtin_family_enabled(actor, statechart)
     -> Inspection = true ; Inspection = false ),
+    ( memberchk(Profile, [workbench,actor]) -> SessionEvents = true ; SessionEvents = false ),
     Info = json{
         statechart_inspection:Inspection,
+        session_actor_events:SessionEvents,
         self_url:SelfURL,
         implementation:Implementation,
         version:Version,

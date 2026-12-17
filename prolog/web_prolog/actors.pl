@@ -231,6 +231,7 @@ call actors/1 or whereis/2, but it must not use the actor primitives
     hook_spawn_failed/1,
     hook_stop/1,
     hook_pid_retired/1,
+    hook_observing/0, hook_observe/1,
     hook_spawn_prepare/3,
     hook_spawn_commit/2,
     hook_spawn_abort/1,
@@ -301,7 +302,7 @@ best_effort_if_gone(Goal) :-
 %   library(broadcast) keeps its listeners in broadcast:listener/4, one
 %   dynamic predicate for all threads, indexed on the template.
 node_events_on :-
-    broadcast:listener(web_prolog(_), _, _, _),
+    ( broadcast:listener(web_prolog(_), _, _, _) ; hook_observing ),
     !,
     \+ marked('$wp_events_suppressed').
 
@@ -323,7 +324,10 @@ with_mark(Mark, Goal) :-
 %   the event's arguments test node_events_on/0 first.
 node_event(Event) :-
     (   node_events_on
-    ->  catch(broadcast(web_prolog(Event)), Error,
+    ->  % Private observers receive only runtime events, never broadcasts
+        % injected by other listeners. Observation cannot bind a message.
+        catch(forall(hook_observe(Event), true), Err, node_event_error(Event, Err)),
+        catch(broadcast(web_prolog(Event)), Error,
               node_event_error(Event, Error))
     ;   true
     ).
