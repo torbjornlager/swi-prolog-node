@@ -18,13 +18,14 @@ on the owning browser connection. Only the digest crosses the peer link.
 :- use_module(library(crypto)).
 :- use_module(library(time)).
 
+:- dynamic self_spawn/4.
 :- dynamic member_of/3, home/3, forwarded/2, remote_child/3.
 % member_of(CanonicalPid, local(Key), branch(Key) or wasm(Digest, Root), owning transport queue).
 % home(Key, CanonicalRoot, BrowserQueue). forwarded(Key, PeerURL).
 :- thread_local spawning/3, starting/4.
 :- meta_predicate with_remote_spawn(+, +, +, 0).
 :- multifile actors:hook_observing/0, actors:hook_observe/1, actors:hook_pid_retired/1.
-:- multifile distribution:hook_peer_command/3, distribution:hook_peer_event/2,
+:- multifile distribution:hook_self_spawn/3, distribution:hook_peer_command/3, distribution:hook_peer_event/2,
              distribution:hook_remote_actor/1, distribution:hook_remote_down/3,
              distribution:hook_peer_closed/1.
 
@@ -91,6 +92,17 @@ require_peer(Principal, Peer) :-
     ;   throw(error(permission_error(use, actor_trace, peer), _))
     ).
 
+% A one-use correlation for an explicit spawn back on this node. Keep
+% the parent and trace in memory; never accept either from the wire.
+distribution:hook_self_spawn(Node, Ticket, Ref) :-
+    node_session_events:self_ticket(Node, Ticket, Ref).
+
+self_ticket(Node, Ticket, Ref) :-
+    current_node_url(Node), actors:event_self(Parent),
+    member_of(Parent, Trace, Queue),
+    crypto_n_random_bytes(24, Bytes), hex_bytes(Hex, Bytes), atom_string(Hex, Ticket),
+    assertz(self_spawn(Ticket, Parent, Trace, Queue), Ref).
+
 distribution:hook_peer_command(Node, Dict, Out) :-
     node_session_events:decorate(Node, Dict, Out).
 distribution:hook_peer_event(Node, Dict) :-
@@ -105,7 +117,8 @@ distribution:hook_peer_closed(Node) :-
     retractall(node_session_events:remote_child('@'(_, Node), _, _)).
 
 remember_child(Pid) :-
-    Pid = '@'(_, Peer), trace_peer(Peer, _), actors:event_self(Actor),
+    Pid = '@'(_, Peer), ( current_node_url(Peer) -> true ; trace_peer(Peer, _) ),
+    actors:event_self(Actor),
     with_mutex(session_events,
         ( member_of(Actor, Trace, Queue), Trace \= wasm(_, _),
           assertz(remote_child(Pid, Trace, Queue)) )).
@@ -134,7 +147,10 @@ close_browser(Dict, Queue) :-
     with_mutex(session_events, retractall(member_of(_, Trace, Queue))).
 
 spawn_source(Dict, Principal, Queue, Trace, Parent) :-
-    (   get_dict(browser_trace, Dict, _)
+    (   get_dict(self_spawn_ticket, Dict, Ticket)
+    ->  string(Ticket), retract(self_spawn(Ticket, Parent, Trace, Owner)),
+        member_of(Parent, Trace, Owner)
+    ;   get_dict(browser_trace, Dict, _)
     ->  node_ws:ws_browser_pid_scope(Queue), browser_peer(_),
         browser_group(Dict, Trace), Trace = wasm(_, Root),
         ( get_dict(parent, Dict.browser_trace, Id), integer(Id), between(1000000000, 9999999999, Id)
@@ -239,7 +255,9 @@ observe(spawned(Parent0, Pid, Goal, _)) :-
     ( Functor == ',' -> Name = actor ; Name = Functor ),
     emit(Trace, Queue, Parent, Pid, spawn, Name).
 observe(sent(system, _, To, down(Dead, _, Reason))) :-
-    !, pair(Dead, To, down, Reason).
+    % A self-routed spawn also has a controller monitor. Its delivery
+    % hook reports the notification, including fast exits before registration.
+    !, \+ remote_child(Dead, _, _), pair(Dead, To, down, Reason).
 observe(sent(From, _, To, Message)) :- pair(From, To, send, Message).
 observe(exit_sent(From, To, Reason)) :-
     ground(To), actors:canonical_pid(To, Target), pair(From, Target, exit, Reason).

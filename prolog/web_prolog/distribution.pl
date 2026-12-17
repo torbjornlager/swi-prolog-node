@@ -75,7 +75,7 @@ Own hooks (multifile, implemented by the node layer in Phase 6):
     hook_connection_context/2, hook_transport_options/2,
     hook_ws_endpoint_override/2,
     hook_terminal_delivery/2, hook_terminal_prompt_queue/2,
-    hook_peer_command/3, hook_peer_event/2, hook_remote_down/3, hook_peer_closed/1,
+    hook_self_spawn/3, hook_peer_command/3, hook_peer_event/2, hook_remote_down/3, hook_peer_closed/1,
     hook_command_context/2, hook_remote_actor/1, hook_remote_retired/1, hook_remote_spawn_start/1.
 
 :- dynamic ws_connection/4.
@@ -321,7 +321,13 @@ spawn_remote(Goal, RemotePid@NodeURL, Node0, Options) :-
         goal: GoalAtom,
         options: RemoteOptionsAtom
     }, SpawnCommand),
-    remote_request_spawn(NodeURL, SpawnCommand, RemotePid),
+    % An explicit self URL still uses the normal receiving transport.
+    setup_call_cleanup(
+        ( hook_self_spawn(NodeURL, Ticket, Ref)
+        -> Command = SpawnCommand.put(self_spawn_ticket, Ticket)
+        ;  Command = SpawnCommand ),
+        remote_request_spawn(NodeURL, Command, RemotePid),
+        ( nonvar(Ref) -> erase(Ref) ; true )),
     check_remote_name_active,
     CompoundPid = RemotePid@NodeURL,
     %  No per-pid proxy actor.  Set up monitor and link FIRST, then
