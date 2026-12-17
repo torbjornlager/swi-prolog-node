@@ -802,6 +802,19 @@ wait_until(Goal, Attempts) :-
     Remaining is Attempts - 1,
     wait_until(Goal, Remaining).
 
+trace_gauges(URL, Counts) :-
+    read_text(URL, Text),
+    split_string(Text, "\n", "", Lines),
+    findall(Line, (member(Line, Lines), sub_string(Line, 0, _, _, "web_prolog_trace_")), Samples),
+    length(Samples, 4),
+    maplist(trace_gauge(Lines), [subscriptions, actor_memberships, forwarded, remote_children], Counts).
+
+trace_gauge(Lines, Name, Count) :-
+    format(string(Type), "# TYPE web_prolog_trace_~w gauge", [Name]),
+    format(string(Sample), "web_prolog_trace_~w ~d", [Name, Count]),
+    memberchk(Type, Lines),
+    memberchk(Sample, Lines).
+
 rp(left).
 rp(right).
 
@@ -3666,6 +3679,21 @@ event_reply(WS, Events) :-
     ->  Events = [Frame|More], event_reply(WS, More)
     ;   assertion(Frame.type == "success"), Events = []
     ).
+
+test(session_trace_metrics) :-
+    with_node_server_options([auth(open)], URI,
+        ( atom_concat(URI, '/metrics', URL),
+          trace_gauges(URL, [0,0,0,0]),
+          setup_call_cleanup(ws_open(URI, WS),
+              ( event_root(WS, default, _),
+                trace_gauges(URL, [0,0,0,0]),
+                event_root(WS, true, _),
+                event_root(WS, true, _),
+                trace_gauges(URL, [2,2,0,0]),
+                trace_gauges(URL, [2,2,0,0])
+              ), ws_close(WS, 1000, "done")),
+          wait_until(trace_gauges(URL, [0,0,0,0]), 100)
+        )).
 
 test(session_events_distinct_roots_same_socket) :-
     with_node_server_options([auth(open)], URI,

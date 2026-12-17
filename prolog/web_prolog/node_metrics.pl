@@ -22,6 +22,7 @@ it in with_request_node_context/2).
 :- use_module(library(apply)).
 :- use_module(node_runtime_state, [current_node_value/2]).
 :- use_module(node_log, [current_node_log_runtime/1]).
+:- use_module(node_session_events, [trace_counts/4]).
 :- use_module(node_version, [node_version_info/1]).
 :- use_module(node_metrics_counters, [metric_counter_value/2]).
 
@@ -45,6 +46,8 @@ metric_block(Block) :-
     process_block(Block).
 metric_block(Block) :-
     activity_block(Block).
+metric_block(Block) :-
+    trace_block(Block).
 metric_block(Block) :-
     limits_block(Block).
 metric_block(Block) :-
@@ -123,6 +126,24 @@ activity_gauge(retained_events, "web_prolog_log_retained_events",
                "Interaction-log events currently retained.").
 activity_gauge(recent_errors, "web_prolog_recent_errors",
                "Errors within the retention window.").
+
+%  --- actor tracing (process-wide, unlabelled) --------------------
+
+trace_block(Block) :-
+    trace_counts(Subscriptions, Memberships, Forwarded, Children),
+    gauge("web_prolog_trace_subscriptions",
+          "Active native toplevel trace subscriptions in this process.",
+          Subscriptions, B1),
+    gauge("web_prolog_trace_actor_memberships",
+          "Actor trace memberships in this process, including browser-owned actors.",
+          Memberships, B2),
+    gauge("web_prolog_trace_forwarded",
+          "Active trace-to-peer forwarding entries in this process.",
+          Forwarded, B3),
+    gauge("web_prolog_trace_remote_children",
+          "Remote children tracked for actor tracing in this process.",
+          Children, B4),
+    append([B1, B2, B3, B4], Block).
 
 %  --- configured limits (gauges) ---------------------------------
 

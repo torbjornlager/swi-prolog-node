@@ -57,6 +57,24 @@ unset configuration retains its original colocated path. Ordinary source
 loading, sandboxing and URI resolution are unchanged. The browser suite and two
 legacy colocated-layout assertions run in the original demonstrator checkout.
 
+## Actor trace metrics
+
+The read-only Prometheus endpoint `/metrics` reports four unlabelled gauges
+across all nodes hosted in the same SWI-Prolog process.
+
+| Gauge | What it counts |
+| --- | --- |
+| `web_prolog_trace_subscriptions` | Native toplevels subscribed to actor events |
+| `web_prolog_trace_actor_memberships` | Actors participating in local, remote or browser traces |
+| `web_prolog_trace_forwarded` | Active trace and peer pairs |
+| `web_prolog_trace_remote_children` | Remote children still tracked for tracing |
+
+One WebSocket can own several subscriptions. A SWI-WASM session can have
+memberships without a native subscription. Forwarding entries may remain
+after children exit until the owning toplevel closes. After disconnect,
+allow time for peer cleanup and compare with the pre-test baseline.
+Idle peer connections alone do not contribute to these gauges.
+
 ## Documentation and boundaries
 
 The [runtime README](prolog/web_prolog/README.md) contains implementation details;

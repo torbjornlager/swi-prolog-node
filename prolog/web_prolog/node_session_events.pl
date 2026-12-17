@@ -1,4 +1,4 @@
-:- module(node_session_events, [subscribe/2, disconnect/1, peer_principal/3,
+:- module(node_session_events, [trace_counts/4, subscribe/2, disconnect/1, peer_principal/3,
     browser_peer/1, close_browser/2, validate_peer_fields/2, with_remote_spawn/4, wrap_start/3, incoming/5, close_remote/3]).
 
 /** <module> Opt-in actor events for one WebSocket toplevel
@@ -15,6 +15,7 @@ on the owning browser connection. Only the digest crosses the peer link.
 :- use_module(node_lifetime, []).
 :- use_module(node_runtime_state, [current_node_url/1, current_node_value/2]).
 :- use_module(node_auth, [principal_has_capability/2]).
+:- use_module(library(aggregate), [aggregate_all/3]).
 :- use_module(library(crypto)).
 :- use_module(library(time)).
 
@@ -28,6 +29,19 @@ on the owning browser connection. Only the digest crosses the peer link.
 :- multifile distribution:hook_self_spawn/3, distribution:hook_peer_command/3, distribution:hook_peer_event/2,
              distribution:hook_remote_actor/1, distribution:hook_remote_down/3,
              distribution:hook_peer_closed/1.
+
+%!  trace_counts(-Subscriptions, -Memberships, -Forwarded, -Children) is det.
+%
+%   One process-wide view of the live registries, including concurrent
+%   peer disconnects. Browser-owned actors have memberships but no home
+%   subscription here. Never export trace keys, actor IDs or queues.
+trace_counts(Subscriptions, Memberships, Forwarded, Children) :-
+    snapshot((
+        aggregate_all(count, home(_, _, _), Subscriptions),
+        aggregate_all(count, member_of(_, _, _), Memberships),
+        aggregate_all(count, forwarded(_, _), Forwarded),
+        aggregate_all(count, remote_child(_, _, _), Children)
+    )).
 
 subscribe(Pid, Queue) :-
     actors:canonical_pid(Pid, Root),
