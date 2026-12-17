@@ -621,8 +621,9 @@ ws_relay_message(WebSocket, browser_message(BrowserPid, Message)) :-
 ws_relay_message(WebSocket, transport_welcome(Version)) :-
     ws_relay_message(WebSocket, transport_welcome(Version,false)).
 ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms)) :-
+    ( node_session_events:browser_peer(Peer) -> true ; Peer = false ),
     atom_json_dict(Text, json{
-        type:"transport_welcome",
+        type:"transport_welcome", browser_trace_peer:Peer,
         protocol:"web_prolog_browser_actor",
         io_ack:true,
         browser_pids:true,
@@ -718,6 +719,8 @@ ws_dispatch(Dict, Queue, Principal, ConnectionMeta) :-
 
 %!  ws_action(+Command, +Dict, +Queue, +Principal) is det.
 
+ws_action(browser_trace_close, Dict, Queue, _) :-
+    node_session_events:close_browser(Dict, Queue).
 ws_action(actor_trace_close, Dict, Queue, Principal) :-
     node_session_events:close_remote(Dict, Queue, Principal).
 ws_action(lineage_close, _, Queue, Principal) :-

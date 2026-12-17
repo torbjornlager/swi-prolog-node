@@ -3709,6 +3709,23 @@ test(session_events_reject_client_trace_fields) :-
               assertion(\+ get_dict(key, Frame, _))
             ), ws_close(WS, 1000, "done"))).
 
+test(browser_events_require_authenticated_peer_for_incoming_messages,
+     [throws(error(permission_error(use, actor_trace, peer), _))]) :-
+    node_session_events:incoming(json{actor_trace:json{browser:1234567890}},
+                                 principal{}, 42, send, forged).
+
+test(browser_events_close_only_own_queue) :-
+    Dict = json{browser_trace:json{root:1234567890,
+        secret:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+    node_session_events:browser_group(Dict, Trace),
+    setup_call_cleanup(
+        ( assertz(node_session_events:member_of(left, Trace, first)),
+          assertz(node_session_events:member_of(right, Trace, second)) ),
+        ( node_session_events:close_browser(Dict, first),
+          assertion(\+ node_session_events:member_of(left, Trace, first)),
+          assertion(node_session_events:member_of(right, Trace, second)) ),
+        retractall(node_session_events:member_of(_, Trace, _))).
+
 test(session_events_headers_do_not_grant_trace_access) :-
     Principal = principal{id:"http://localhost:9000", capabilities:[execute,internal_transport], unknown:false},
     node_session_events:peer_principal([], Principal, Unchanged),

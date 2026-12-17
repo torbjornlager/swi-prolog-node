@@ -1,5 +1,5 @@
 :- module(node_session_events, [subscribe/2, disconnect/1, peer_principal/3,
-    validate_peer_fields/2, with_remote_spawn/4, wrap_start/3, incoming/5, close_remote/3]).
+    browser_peer/1, close_browser/2, validate_peer_fields/2, with_remote_spawn/4, wrap_start/3, incoming/5, close_remote/3]).
 
 /** <module> Opt-in actor events for one WebSocket toplevel
 
@@ -7,6 +7,8 @@ The trace key is independent of the execution lineage (which can serve
 multiple roots). Only a configured pair of mutually credentialed peers
 exchanges keys. The home node alone maps a key back to a browser queue.
 A remote branch reports back through the socket that spawned it.
+For a SWI-WASM toplevel, each node reports its local children directly
+on the owning browser connection. Only the digest crosses the peer link.
 */
 
 :- use_module(actors, []).
@@ -17,7 +19,7 @@ A remote branch reports back through the socket that spawned it.
 :- use_module(library(time)).
 
 :- dynamic member_of/3, home/3, forwarded/2, remote_child/3.
-% member_of(CanonicalPid, local(Key) or branch(Key), owning transport queue).
+% member_of(CanonicalPid, local(Key), branch(Key) or wasm(Digest, Root), owning transport queue).
 % home(Key, CanonicalRoot, BrowserQueue). forwarded(Key, PeerURL).
 :- thread_local spawning/3, starting/4.
 :- meta_predicate with_remote_spawn(+, +, +, 0).
@@ -105,13 +107,42 @@ distribution:hook_peer_closed(Node) :-
 remember_child(Pid) :-
     Pid = '@'(_, Peer), trace_peer(Peer, _), actors:event_self(Actor),
     with_mutex(session_events,
-        ( member_of(Actor, Trace, Queue),
+        ( member_of(Actor, Trace, Queue), Trace \= wasm(_, _),
           assertz(remote_child(Pid, Trace, Queue)) )).
 
 report_monitors(Pid, Entries, Reason) :-
     retract(remote_child(Pid, Trace, _)),
     forall((member(monitor(Watcher, _), Entries), member_of(Watcher, Trace, Queue)),
            ignore(emit(Trace, Queue, Pid, Watcher, down, Reason))).
+
+% Browser groups occupy a separate namespace from native toplevel trees.
+% A browser can label its own new children only. A peer can attest a send,
+% but cannot subscribe to this queue or join a native session with this key.
+browser_peer(Peer) :- trace_peer(Peer, _), !.
+
+browser_group(Dict, wasm(Digest, Root)) :-
+    get_dict(browser_trace, Dict, Meta), is_dict(Meta),
+    get_dict(root, Meta, Root), integer(Root), between(1000000000, 9999999999, Root),
+    get_dict(secret, Meta, Secret), string(Secret), string_length(Secret, 64),
+    string_codes(Secret, Codes), maplist(hex_digit, Codes),
+    crypto_data_hash(Secret, Digest, [algorithm(sha256)]).
+
+hex_digit(C) :- code_type(C, xdigit(_)).
+
+close_browser(Dict, Queue) :-
+    browser_group(Dict, Trace),
+    with_mutex(session_events, retractall(member_of(_, Trace, Queue))).
+
+spawn_source(Dict, Principal, Queue, Trace, Parent) :-
+    (   get_dict(browser_trace, Dict, _)
+    ->  node_ws:ws_browser_pid_scope(Queue), browser_peer(_),
+        browser_group(Dict, Trace), Trace = wasm(_, Root),
+        ( get_dict(parent, Dict.browser_trace, Id), integer(Id), between(1000000000, 9999999999, Id)
+        -> Parent = '@'(Id, localhost)
+        ;  Parent = '@'(Root, localhost)
+        )
+    ;   source(Dict, Principal, Trace, Parent), Trace \= wasm(_, _)
+    ).
 
 % Decorate the command of an actual sending actor only. Never copy a key
 % from a goal, a browser command, an actor option or a transit message.
@@ -120,6 +151,15 @@ decorate(Node, Dict, Out) :-
     get_dict(lineage, Dict, _),
     actors:event_self(Actor), member_of(Actor, Trace, _),
     trace_peer(Node, _), actors:pid_local(Actor, Id), number_string(Id, From),
+    (   Trace = wasm(Digest, Root)
+    ->  memberchk(Command, [send,exit]),
+        Meta = json{browser:Root, digest:Digest}
+    ;   native_meta(Trace, Node, Command, Meta)
+    ),
+    get_time(Sent),
+    Out = Dict.put(actor_trace, Meta.put(_{from:From, sent:Sent})).
+
+native_meta(Trace, Node, Command, json{key:Key, returning:Returning}) :-
     (   Trace = local(Key)
     ->  Returning = false,
         with_mutex(session_events,
@@ -127,9 +167,7 @@ decorate(Node, Dict, Out) :-
               ( forwarded(Key, Node) -> true
               ; Command == spawn, assertz(forwarded(Key, Node)) ) ))
     ;   Trace = branch(Key), Returning = true
-    ),
-    get_time(Sent),
-    Out = Dict.put(actor_trace, json{key:Key, from:From, returning:Returning, sent:Sent}).
+    ).
 
 % The caller authenticates the peer at upgrade and preserves the owning
 % queue in the normal lifetime context. A return hop can only join a live
@@ -138,14 +176,21 @@ source(Dict, Principal, Trace, '@'(Id, Peer)) :-
     get_dict(actor_trace, Dict, Meta), is_dict(Meta),
     require_peer(Principal, Peer), get_dict(lineage, Dict, _),
     get_dict(sent, Meta, Sent), number(Sent),
-    get_dict(key, Meta, Key), string(Key), string_length(Key, 48),
     get_dict(from, Meta, From), string(From), number_string(Id, From), integer(Id), Id > 0,
+    source_trace(Meta, Peer, Trace).
+
+source_trace(Meta, _, wasm(Digest, Root)) :-
+    get_dict(browser, Meta, Root), integer(Root), Root > 0,
+    get_dict(digest, Meta, Text), string(Text), string_length(Text, 64),
+    atom_string(Digest, Text).
+source_trace(Meta, Peer, Trace) :-
+    get_dict(key, Meta, Key), string(Key), string_length(Key, 48),
     get_dict(returning, Meta, Return),
     ( Return == true -> forwarded(Key, Peer), home(Key, _, _), Trace = local(Key)
     ; Return == false, Trace = branch(Key) ).
 
 with_remote_spawn(Dict, Principal, Queue, Goal) :-
-    (   source(Dict, Principal, Trace, Parent)
+    (   spawn_source(Dict, Principal, Queue, Trace, Parent)
     ->  setup_call_cleanup(asserta(spawning(Trace, Parent, Queue), Ref), Goal, erase(Ref))
     ;   call(Goal)
     ).
@@ -222,6 +267,8 @@ emit_at(Trace, Queue, From, To, Kind, Value, Time) :-
     Event = json{time:Time, from:F, to:T, from_node:FN, to_node:TN, kind:Kind, text:Text},
     (   Trace = local(Key)
     ->  browser(Key, Event)
+    ;   Trace = wasm(_, Root)
+    ->  enqueue(Queue, Event.put(_{type:browser_actor_event, session:Root}))
     ;   Trace = branch(Key),
         enqueue(Queue, Event.put(_{type:peer_actor_event, key:Key}))
     ).
