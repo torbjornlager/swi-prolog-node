@@ -1420,6 +1420,62 @@ test(node_rejects_overlong_description,
     string_codes(Long, Codes),
     node:extract_node_description([description(Long)], _, _).
 
+% The same /call shared DB path is available on all three profiles.
+% Use a real local peer so the second solution actually resolves rpc/2.
+test(discovery_after_rpc, [forall(member(Profile, [isobase, isotope, actor]))]) :-
+    with_node_server_options([profile(isobase), auth(open),
+                              load_shared_db_text("remote_person(plato).\n")], Peer,
+        ( format(string(DB),
+                 ":- use_module(library(lists), [last/2]).~n\c
+                  :- dynamic person/1.~nperson(socrates).~n\c
+                  person(X) :- rpc(~q, remote_person(X)).~n\c
+                  other(X) :- rpc(~q, remote_person(X), []), reverse([X], [X]).~n", [Peer, Peer]),
+          with_node_server_options([profile(Profile), auth(open), sandbox(blacklist),
+                                    load_shared_db_text(DB)], URI,
+              ( atom_concat(URI, '/node_info', Info),
+                atom_concat(URI, '/call?goal=person(X)&format=json', Call),
+                read_json_answer(Info, Before),
+                assertion(Before.provides == ["last/2","other/1","person/1"]),
+                assertion(Before.self_contained == true),
+                read_json_answer(Call, Reply),
+                findall(X, (member(Row, Reply.data), X = Row.'X'), People),
+                assertion(People == ["socrates","plato"]),
+                read_json_answer(Info, After),
+                assertion(After.provides == Before.provides),
+                assertion(After.self_contained == Before.self_contained),
+                atom_concat(URI, '/call?goal=other(X)&format=json', Other),
+                read_json_answer(Other, Second),
+                assertion(Second.data = [_{'X':"plato"}]),
+                read_json_answer(Info, Again),
+                assertion(Again.provides == Before.provides),
+                assertion(Again.self_contained == Before.self_contained)
+              ))
+        )).
+
+test(discovery_respects_import_exclusions) :-
+    with_node_server_options(
+        [load_shared_db_text(":- use_module(library(lists), except([last/2 as final_item, member/2])).\n")],
+        URI,
+        ( atom_concat(URI, '/node_info', Info),
+          read_json_answer(Info, JSON),
+          assertion(memberchk("final_item/2", JSON.provides)),
+          assertion(memberchk("reverse/2", JSON.provides)),
+          assertion(\+ memberchk("last/2", JSON.provides)),
+          assertion(\+ memberchk("member/2", JSON.provides))
+        )).
+
+test(discovery_after_shared_reload) :-
+    setup_call_cleanup(
+        start_node_server([load_shared_db_text(":- use_module(library(lists), [last/2]).\nold_fact.\n")], Port, URI),
+        ( atom_concat(URI, '/node_info', Info),
+          read_json_answer(Info, Before),
+          assertion(Before.provides == ["last/2","old_fact/0"]),
+          node:with_node_port_context(Port, node:set_node_shared_db(":- dynamic pending/1.\nnew_fact.\n")),
+          read_json_answer(Info, After),
+          assertion(After.provides == ["new_fact/0","pending/1"])
+        ),
+        stop_node_server(Port)).
+
 test(relation_node_info_provides_only_advertised_relations,
      true(Provides == ["wife/2"])) :-
     with_node_server_options(

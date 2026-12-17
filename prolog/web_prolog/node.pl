@@ -47,6 +47,8 @@ Design notes:
 :- use_module(parallel, []).
 :- use_module(first_solution, []).
 :- use_module(library(modules)).
+:- use_module(library(option), [option/3]).
+:- use_module(library(prolog_code), [pi_head/2]).
 :- use_module(rpc, [
     rpc/2,
     rpc/3,
@@ -1753,11 +1755,9 @@ node_info_services(Services) :-
 %
 %   The predicates the node advertises as its contract, derived from the
 %   shared database itself rather than hand-curated: every predicate the
-%   shared-DB source defines or imports via use_module/2, minus the Web
-%   Prolog machinery (the I/O prelude and the actor API import, captured
-%   by the baseline below), SWI built-ins, and the control facts an owner
-%   may place in the shared DB (provides/1, relation_filter/1).  Absent
-%   shared DB ⇒ empty.
+%   shared-DB source defines or explicitly imports, excluding inherited
+%   runtime predicates, the I/O prelude, SWI built-ins and control facts
+%   (provides/1, relation_filter/1). Absent shared DB ⇒ empty.
 node_info_provides(Provides) :-
     node_profile_mode(Profile),
     Profile == relation,
@@ -1783,72 +1783,56 @@ node_info_provides(Provides) :-
 
 %!  node_resident_predicate(+SharedModule, -PI) is nondet.
 %
-%   PI (Name/Arity) is a node-resident predicate: one the owner's shared
-%   DB contributes itself — defined in its source or imported into it
-%   with use_module/2 — as opposed to the I/O prelude, the actor API
-%   import, and SWI built-ins, which are present in every shared module
-%   and are subtracted via the baseline.  The module boundary does the
-%   work: we never enumerate "all Web Prolog predicates", we just
-%   subtract what a stock shared module already has.  (Self-contained vs
-%   dependent — whether resolved imports are carried with the DB — is a
-%   separate portability property, not encoded here.)
-node_resident_predicate(SharedModule, Name/Arity) :-
-    current_predicate(SharedModule:Name/Arity),
+%   Use the loader's source records. Enumerating all visible predicates
+%   after resolving an inherited call (e.g. rpc/2) can otherwise change
+%   both provides and self_contained after a query. The prelude has its
+%   own source ID. source_file/2 also covers declarations and aliases.
+node_resident_predicate(Module, Name/Arity) :-
+    shared_db_source_id(Module, node_shared_db, Module:Source),
+    (   source_file(Module:Head, Source)
+    ;   shared_db_source_import(Module, Source, Head)
+    ),
+    functor(Head, Name, Arity),
     atom(Name),
     \+ sub_atom(Name, 0, 1, _, '$'),
     \+ shared_db_contract_excluded(Name/Arity),
-    \+ shared_db_baseline_predicate(Name/Arity),
-    functor(Head, Name, Arity),
-    \+ predicate_property(SharedModule:Head, built_in).
+    \+ predicate_property(Module:Head, built_in).
+
+% A use_module directive belongs to the loading source even when the
+% imported predicate itself lives in a library or a re-exporting module.
+shared_db_source_import(Module, Source, Head) :-
+    source_file_property(File, load_context(Module, Source:_, Options)),
+    option(imports(Spec), Options, all),
+    shared_db_import_spec(Spec, File, PI),
+    pi_head(PI, Head),
+    predicate_property(Module:Head, imported_from(_)).
+
+shared_db_import_spec(Spec, _, PI) :-
+    is_list(Spec), !,
+    member(PI, Spec),
+    ( PI = _/_ ; PI = _//_ ).
+shared_db_import_spec(Spec, File, PI) :-
+    source_file_property(File, module(Provider)),
+    module_property(Provider, exports(Exports)),
+    member(PI, Exports),
+    (   Spec == all
+    ->  true
+    ;   Spec = except(Excluded),
+        \+ ( member(Item, Excluded), shared_db_excluded_import(Item, PI) )
+    ).
+
+% A renamed predicate has a local wrapper. Its original name and excluded
+% DCGs (reported as ordinary predicate indicators by exports/1) stay out.
+shared_db_excluded_import(Original as _, PI) :-
+    shared_db_excluded_import(Original, PI).
+shared_db_excluded_import(Name//N, Name/Arity) :-
+    Arity is N + 2.
+shared_db_excluded_import(PI, PI).
 
 %  Web Prolog control facts an owner may write into the shared DB; they
 %  drive node behaviour and are not part of the advertised contract.
 shared_db_contract_excluded(provides/1).
 shared_db_contract_excluded(relation_filter/1).
-
-%!  shared_db_baseline_predicate(?PI) is nondet.
-%
-%   True for a predicate that a shared module carries before any owner
-%   data is loaded: the I/O prelude (write/1, nl/0, format/1-2, …) and
-%   the actor API import.  Computed once into a throwaway module and
-%   cached, so it always tracks the real prelude.
-shared_db_baseline_predicate(PI) :-
-    shared_db_baseline_set(Set),
-    memberchk(PI, Set).
-
-:- dynamic shared_db_baseline_set_cache/1.
-
-shared_db_baseline_set(Set) :-
-    (   shared_db_baseline_set_cache(Set0)
-    ->  Set = Set0
-    ;   compute_shared_db_baseline_set(Set0),
-        assertz(shared_db_baseline_set_cache(Set0)),
-        Set = Set0
-    ).
-
-compute_shared_db_baseline_set(Set) :-
-    Baseline = node_shared_db_baseline,
-    configure_shared_db_module(Baseline),
-    actor_io_prelude_text(Prelude),
-    shared_db_source_id(Baseline, node_shared_db_prelude, PreludeSourceId),
-    %  The I/O prelude interleaves clauses for several predicates, which
-    %  raises (harmless) discontiguous warnings on load. Suppress them
-    %  thread-locally for this throwaway baseline load; real errors still
-    %  surface (the hook only swallows warning/informational messages).
-    setup_call_cleanup(
-        asserta((user:thread_message_hook(_, Kind, _) :-
-                    memberchk(Kind, [warning, informational])), Ref),
-        load_shared_db_source(PreludeSourceId, Baseline, Prelude),
-        erase(Ref)),
-    findall(Name/Arity,
-            ( current_predicate(Baseline:Name/Arity),
-              atom(Name),
-              functor(Head, Name, Arity),
-              \+ predicate_property(Baseline:Head, built_in)
-            ),
-            Set0),
-    sort(Set0, Set).
-
 
 %!  node_info_self_contained(-SelfContained:boolean) is det.
 %
