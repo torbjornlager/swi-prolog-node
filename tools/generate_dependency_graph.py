@@ -309,6 +309,7 @@ LAYERS = {
     _WP + "first_solution.pl": 2,
     _WP + "statechart_model.pl": 2,
     _WP + "statechart_runtime.pl": 2,
+    _WP + "statechart_inspection.pl": 2,
     _WP + "statechart_exec.pl": 2,
     _WP + "statechart_actor.pl": 2,
     # layer 3 — distribution

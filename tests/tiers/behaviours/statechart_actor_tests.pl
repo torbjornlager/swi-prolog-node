@@ -932,6 +932,21 @@ test(runtime_inspection) :-
     assertion(append(_, [datamodel_snapshot(_, [data('#root',['checks(1).'|_],false)]),
                          macrostep_complete], Events)).
 
+broken_observer(fail, _) :- fail.
+broken_observer(throw, _) :- throw(observer_failed).
+
+run_observed_chart(Mode, XML) :-
+    assertz(statechart_actor:trace_hook(plunit_statechart_profile_runtime:broken_observer(Mode))),
+    statechart_actor:interpret_text_trace(inspect(true), XML).
+
+test(runtime_inspection_observer_failure, [forall(member(Mode, [fail,throw]))]) :-
+    XML = '<statechart version="0.2" initial="s"><datamodel>value(0).</datamodel><state id="s"><go to="f">assertz(value(1))</go></state><final id="f"/></statechart>',
+    once(spawn(plunit_statechart_profile_runtime:run_observed_chart(Mode, XML), Pid, [monitor(true)])),
+    once(chart_events(Pid, Events)),
+    assertion(memberchk(datamodel_snapshot(_, [data('#root',['value(0).','value(1).'],false)]), Events)),
+    assertion(memberchk(configuration([f]), Events)),
+    assertion(last(Events, macrostep_complete)).
+
 test(runtime_inspection_examples) :-
     test_asset_file('examples/statecharts/08 closure.xml', Closure),
     test_asset_file('examples/statecharts/09 gcd.xml', GCD),
