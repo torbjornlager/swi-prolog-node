@@ -6,6 +6,9 @@ Exposes a token-gated viewer for the durable interaction log at:
 
   - GET /__viewer/<token>               — HTML viewer
   - GET /__viewer/<token>/data          — JSON tail of recent events
+    The optional cursor returned by /data requests only new complete lines.
+    On reset, replace the displayed rows. Without a cursor, since remains
+    a strict timestamp filter. Both modes return the last limit matches.
   - GET /__viewer/<token>/csv           — CSV export of recent events
   - GET /__viewer/<token>/tag/owner     — set the `wp_owner` cookie
   - GET /__viewer/<token>/tag/clear     — clear the `wp_owner` cookie
@@ -20,6 +23,7 @@ variable; when unset the routes return 404.
 :- use_module(library(http/http_parameters)).
 :- use_module(library(http/json)).
 :- use_module(library(lists)).
+:- use_module(library(crypto)).
 :- use_module(library(readutil)).
 
 :- use_module(node_interaction_log, [current_interaction_log_file/1]).
@@ -211,7 +215,7 @@ viewer_html(Html) :-
   const tailEl = $('tail');
   const sinceDateEl = $('sinceDate');
   const filterEl = $('filter');
-  let lastTs = 0;
+  let cursor = null, fetching = false;
   let events = [];
   let sinceDatePreferenceLoaded = false;
   const MAX_KEEP = 5000;
@@ -458,29 +462,27 @@ viewer_html(Html) :-
   function subPath(suffix) { return basePath + '/' + suffix; }
 
   async function fetchData() {
+    if (fetching) return;
+    fetching = true;
     try {
       const url = new URL(subPath('data'), location.origin);
-      if (lastTs) url.searchParams.set('since', String(lastTs));
+      if (cursor) url.searchParams.set('cursor', cursor);
       url.searchParams.set('limit', '2000');
       const r = await fetch(url.toString(), { credentials: 'include' });
       if (!r.ok) { statusEl.textContent = 'http ' + r.status; return; }
       const j = await r.json();
       const newEvents = j.events || [];
-      if (newEvents.length > 0) {
-        if (lastTs === 0) {
-          events = newEvents;
-        } else {
-          events = events.concat(newEvents);
-        }
+      if (!cursor || j.reset || newEvents.length) {
+        events = (!cursor || j.reset) ? newEvents : events.concat(newEvents);
         if (events.length > MAX_KEEP) events = events.slice(-MAX_KEEP);
-        lastTs = events[events.length - 1].ts || lastTs;
-        render();
-      } else if (lastTs === 0) {
         render();
       }
+      cursor = j.cursor || null;
       statusEl.textContent = 'updated ' + new Date().toLocaleTimeString();
     } catch (err) {
       statusEl.textContent = 'error: ' + err.message;
+    } finally {
+      fetching = false;
     }
   }
 
@@ -531,7 +533,7 @@ viewer_html(Html) :-
   tailEl.addEventListener('change', savePrefs);
   sinceDateEl.addEventListener('change', () => { savePrefs(); render(); });
   filterEl.addEventListener('input', render);
-  $('clear').addEventListener('click', () => { events = []; lastTs = 0; render(); });
+  $('clear').addEventListener('click', () => { events = []; cursor = null; render(); });
   $('allDates').addEventListener('click', () => { sinceDateEl.value = ''; savePrefs(); render(); });
   $('downloadVisible').addEventListener('click', () => {
     downloadCsv('webprolog-visible-interactions.csv', events.filter(passesFilter).reverse());
@@ -557,16 +559,16 @@ viewer_html(Html) :-
 serve_viewer_data(Request) :-
     http_parameters(Request,
                     [ since(SinceAtom, [default('0')]),
-                      limit(LimitAtom, [default('2000')])
+                      limit(LimitAtom, [default('2000')]),
+                      cursor(Cursor, [default('')])
                     ]),
     parse_number(SinceAtom, 0.0, Since),
     parse_number(LimitAtom, 2000, Limit0),
-    Limit is max(1, min(Limit0, 20000)),
-    (   catch(read_log_events(Since, Limit, Events), _, fail)
-    ->  true
-    ;   Events = []
-    ),
-    reply_json_dict(json{ events: Events }).
+    Limit is max(1, min(floor(Limit0), 20000)),
+    current_interaction_log_file(File),
+    viewer_page(File, Cursor, Since, Limit, Page),
+    format('Cache-Control: no-store~n'),
+    reply_json_dict(Page).
 
 
 serve_viewer_csv(Request) :-
@@ -576,11 +578,7 @@ serve_viewer_csv(Request) :-
                     ]),
     parse_number(SinceAtom, 0.0, Since),
     parse_number(LimitAtom, 20000, Limit0),
-    Limit is max(1, min(Limit0, 50000)),
-    (   catch(read_log_events(Since, Limit, Events), _, fail)
-    ->  true
-    ;   Events = []
-    ),
+    Limit is max(1, min(floor(Limit0), 50000)),
     format('Status: 200 OK~n'),
     format('Content-Type: text/csv; charset=UTF-8~n'),
     format('Content-Disposition: attachment; filename=\"webprolog-interactions.csv\"~n'),
@@ -589,8 +587,13 @@ serve_viewer_csv(Request) :-
     format('~n'),
     csv_columns(Columns),
     write_csv_row(Columns),
-    forall(member(Event, Events),
-           write_event_csv_row(Columns, Event)).
+    current_interaction_log_file(File),
+    (   exists_file(File)
+    ->  setup_call_cleanup(open(File, read, In, [type(binary)]),
+                           export_rows(In, Since, Limit, Columns),
+                           close(In))
+    ;   true
+    ).
 
 
 csv_columns([ at, event, client_id, peer, proxy_peer, principal, owner,
@@ -673,26 +676,122 @@ parse_number(Atom, Default, Number) :-
     ).
 
 
-read_log_events(Since, Limit, Events) :-
-    current_interaction_log_file(File),
+% Use one open descriptor per request, including during rename/rotation.
+% A cursor marks the byte after a committed newline. Check both ends of
+% the old prefix so truncation or replacement normally forces a fresh page.
+viewer_page(File, Cursor, Since, Limit, Page) :-
     (   exists_file(File)
-    ->  read_file_to_string(File, Text, [encoding(utf8)])
-    ;   Text = ""
-    ),
-    split_string(Text, "\n", "", RawLines),
-    parse_log_lines(RawLines, Since, AllEvents),
-    take_last(AllEvents, Limit, Events).
-
-
-parse_log_lines([], _, []).
-parse_log_lines([Line|Rest], Since, Events) :-
-    (   Line == ""
-    ->  parse_log_lines(Rest, Since, Events)
-    ;   catch(parse_log_line(Line, Since, Event), _, fail)
-    ->  Events = [Event|Tail],
-        parse_log_lines(Rest, Since, Tail)
-    ;   parse_log_lines(Rest, Since, Events)
+    ->  setup_call_cleanup(open(File, read, In, [type(binary)]),
+                           read_page(In, Cursor, Since, Limit, Page),
+                           close(In))
+    ;   Page = json{events:[], cursor:"", reset:true}
     ).
+
+read_page(In, Cursor, Since, Limit, Page) :-
+    seek(In, 0, eof, Size),
+    (   cursor_offset(Cursor, Size, Start),
+        log_cursor(In, Start, Cursor)
+    ->  From = Start, Reset = false
+    ;   From = 0, Reset = true
+    ),
+    committed_end(In, From, Size, End),
+    (   End =:= From, Reset == false
+    ->  Next = Cursor, Events = []
+    ;   log_cursor(In, End, Next),
+        once(findnsols(Limit, Event,
+                       recent_event(In, From, End, Since, _, Event), Rev)),
+        reverse(Rev, Events)
+    ),
+    Page = json{events:Events, cursor:Next, reset:Reset}.
+
+cursor_offset(Cursor, Size, Offset) :-
+    atom_length(Cursor, Length), Length =< 85,
+    atomic_list_concat([Number, _], '-', Cursor),
+    atom_number(Number, Offset), integer(Offset), between(0, Size, Offset).
+
+log_cursor(In, End, Cursor) :-
+    Length is min(256, End),
+    Start is End - Length,
+    byte_range(In, 0, Length, Head),
+    byte_range(In, Start, End, Tail),
+    string_concat(Head, Tail, Sample),
+    crypto_data_hash(Sample, Hash, [algorithm(sha256), encoding(octet)]),
+    atomic_list_concat([End, Hash], '-', Cursor).
+
+byte_range(In, Start, End, Bytes) :-
+    seek(In, Start, bof, _),
+    Count is End - Start,
+    read_string(In, Count, Bytes),
+    string_length(Bytes, Count).
+
+% Ignore an in-progress final record, even when it splits a UTF-8 character.
+committed_end(In, From, Size, End) :-
+    (   Size =:= From
+    ->  End = From
+    ;   Last is Size - 1,
+        byte_range(In, Last, Size, Byte),
+        (   Byte == "\n"
+        ->  End = Size
+        ;   previous_newline(In, From, Size, End)
+        )
+    ).
+
+previous_newline(In, From, Right, End) :-
+    Left is max(From, Right - 32768),
+    byte_range(In, Left, Right, Block),
+    split_string(Block, "\n", "", Parts),
+    (   Parts = [_,_|_]
+    ->  last(Parts, Fragment), string_length(Fragment, N), End is Right - N
+    ;   Left =:= From
+    ->  End = From
+    ;   previous_newline(In, From, Left, End)
+    ).
+
+% Scan newest first. Only decode whole lines and stop after Limit matches.
+% No timestamp ordering is assumed. The block excludes its final newline.
+recent_event(In, From, End, Since, Offset, Event) :-
+    Right is End - 1,
+    reverse_line(In, From, Right, "", Offset, Bytes),
+    decode_event(Bytes, Since, Event).
+
+reverse_line(In, From, Right, Carry, Offset, Bytes) :-
+    Right >= From,
+    Left is max(From, Right - 32768),
+    byte_range(In, Left, Right, Block),
+    string_concat(Block, Carry, Joined),
+    split_string(Joined, "\n", "", [Fragment|Lines]),
+    (   reverse(Lines, Rev),
+        string_length(Joined, Length),
+        End is Left + Length,
+        line_offset(Rev, End, Offset, Bytes)
+    ;   (   Left =:= From
+        ->  Offset = From, Bytes = Fragment
+        ;   reverse_line(In, From, Left, Fragment, Offset, Bytes)
+        )
+    ).
+
+line_offset([Line|Rest], End, Offset, Bytes) :-
+    string_length(Line, N),
+    Start is End - N,
+    (   Offset = Start, Bytes = Line
+    ;   Next is Start - 1, line_offset(Rest, Next, Offset, Bytes)
+    ).
+
+decode_event(Bytes, Since, Event) :-
+    Bytes \== "",
+    catch((string_codes(Bytes, Codes), string_bytes(Line, Codes, utf8),
+           parse_log_line(Line, Since, Event)), _, fail).
+
+% Retain only byte positions for CSV, then stream rows in file order.
+export_rows(In, Since, Limit, Columns) :-
+    seek(In, 0, eof, Size),
+    committed_end(In, 0, Size, End),
+    once(findnsols(Limit, Pos, recent_event(In, 0, End, Since, Pos, _), Rev)),
+    reverse(Rev, Positions),
+    forall(member(Pos, Positions),
+           (seek(In, Pos, bof, _), read_line_to_string(In, Bytes),
+            decode_event(Bytes, Since, Event),
+            write_event_csv_row(Columns, Event))).
 
 
 parse_log_line(Line, Since, Event) :-
@@ -709,16 +808,6 @@ atom_to_term_safe(LineString, Event) :-
         open_string(LineString, Stream),
         json_read_dict(Stream, Event, []),
         close(Stream)
-    ).
-
-
-take_last(List, N, Tail) :-
-    length(List, Len),
-    (   Len =< N
-    ->  Tail = List
-    ;   Skip is Len - N,
-        length(Prefix, Skip),
-        append(Prefix, Tail, List)
     ).
 
 
