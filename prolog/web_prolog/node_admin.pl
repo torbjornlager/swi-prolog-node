@@ -3,6 +3,7 @@
     node_admin_config_page/1,
     node_admin_principals_page/1,
     node_admin_runtime_page/1,
+    node_admin_metrics_page/1,
     node_admin_reclaim_page/1,
     node_admin_maintenance_page/1,
     node_admin_tokens_page/1,
@@ -98,6 +99,9 @@ as startup configuration across node restarts.
     set_node_maintenance/2,
     current_node_maintenance/1
 ]).
+:- use_module(node_metrics, [node_metrics_text/1]).
+:- use_module(library(readutil), [read_file_to_string/3]).
+:- use_module(library(process), [process_create/3, process_wait/2]).
 :- use_module(node_log, [
     request_client_meta/3,
     log_event/1,
@@ -173,6 +177,41 @@ node_admin_runtime_page(Request) :-
         )
     ).
 
+
+% The admin UI never needs the operator's /metrics route exposed by a proxy.
+node_admin_metrics_page(Request) :-
+    with_node_request_context(Request,
+        catch(
+            ( require_admin_principal(Request),
+              node_metrics_text(Text),
+              format('Cache-Control: no-store~nContent-type: text/plain; version=0.0.4; charset=UTF-8~n~n~s', [Text]),
+              ( catch(process_rss_bytes(Bytes), _, fail)
+              -> format('# HELP web_prolog_process_resident_bytes Resident memory of the node process.~n', []),
+                 format('# TYPE web_prolog_process_resident_bytes gauge~nweb_prolog_process_resident_bytes ~d~n', [Bytes])
+              ;  true )
+            ),
+            Error,
+            ( admin_error_reply(Error, Status, JSON),
+              reply_json_dict(JSON, [status(Status)]) )
+        )).
+
+% RSS is optional. Thread stack usage is not a substitute for process RSS.
+process_rss_bytes(Bytes) :-
+    (   exists_file('/proc/self/status')
+    ->  read_file_to_string('/proc/self/status', Text, []),
+        split_string(Text, "\n", "", Lines),
+        member(Line, Lines),
+        split_string(Line, " \t", " \t", ["VmRSS:", Value, "kB"]), !
+    ;   current_prolog_flag(apple, true),
+        current_prolog_flag(pid, Pid),
+        process_create('/bin/ps', ['-o', 'rss=', '-p', Pid],
+                       [stdout(pipe(Out)), process(Process)]),
+        setup_call_cleanup(true, read_string(Out, _, Raw),
+                           (close(Out), process_wait(Process, exit(0)))),
+        normalize_space(string(Value), Raw)
+    ),
+    number_string(KiB, Value),
+    Bytes is KiB * 1024.
 
 %!  node_admin_reclaim_page(+Request) is det.
 node_admin_reclaim_page(Request) :-

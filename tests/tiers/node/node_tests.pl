@@ -1972,6 +1972,24 @@ test(admin_principals_update_only_target_node,
                 DeniedData = DeniedJSON.get(data)
             ))).
 
+test(admin_metrics_requires_admin) :-
+    alice_full_principal_option(AlicePolicy),
+    with_node_server_options([auth(private), owner("owner"), AlicePolicy], URI,
+        ( atom_concat(URI, '/admin/metrics', URL),
+          principal_headers("alice", AliceHeaders),
+          read_json_status_headers(URL, AliceHeaders, Status, _),
+          assertion(Status == 403),
+          principal_headers("owner", OwnerHeaders),
+          request_header_options(OwnerHeaders, Options),
+          setup_call_cleanup(
+              http_open(URL, Stream, [header(cache_control, Cache)|Options]),
+              read_string(Stream, _, Text), close(Stream)),
+          assertion(Cache == 'no-store'),
+          assertion(sub_string(Text, _, _, _, "web_prolog_trace_subscriptions ")),
+          assertion(sub_string(Text, _, _, _, "web_prolog_threads ")),
+          assertion(\+ sub_string(Text, _, _, _, "alice"))
+        )).
+
 test(admin_runtime_reports_live_resources,
      true((SessionCount == 1,
            WSActorCount == 1,

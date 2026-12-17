@@ -74,6 +74,7 @@ Design notes:
     node_admin_config_page/1,
     node_admin_principals_page/1,
     node_admin_runtime_page/1,
+    node_admin_metrics_page/1,
     node_admin_reclaim_page/1,
     node_admin_maintenance_page/1,
     node_admin_tokens_page/1,
@@ -281,6 +282,7 @@ HTTP endpoint layout:
 :- http_handler(root('admin/config'), node_admin_config_page, []).
 :- http_handler(root('admin/principals'), node_admin_principals_page, []).
 :- http_handler(root('admin/runtime'), node_admin_runtime_page, []).
+:- http_handler(root('admin/metrics'), node_admin_metrics_page, [method(get)]).
 :- http_handler(root('admin/reclaim'), node_admin_reclaim_page, []).
 :- http_handler(root('admin/maintenance'), node_admin_maintenance_page, []).
 :- http_handler(root('admin/tokens'), node_admin_tokens_page, []).
