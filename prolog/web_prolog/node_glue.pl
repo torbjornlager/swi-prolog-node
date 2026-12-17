@@ -123,8 +123,9 @@ glue_goal_module(Module, _, Module).
 :- multifile actors:hook_spawn_context/2.
 actors:hook_spawn_context(StartGoal0, StartGoal) :-
     StartGoal0 = actors:start(_, LocalPid, _, _),
-    (node_lifetime:wrap_actor_context(LocalPid, StartGoal0, OwnedStart)
-    -> true; OwnedStart = StartGoal0),
+    node_session_events:wrap_start(LocalPid, StartGoal0, TracedStart),
+    (node_lifetime:wrap_actor_context(LocalPid, TracedStart, OwnedStart)
+    -> true; OwnedStart = TracedStart),
     (   current_node_port(NodePort)
     ->  StartGoal1 = node_runtime_state:with_node_port_context(NodePort, OwnedStart)
     ;   StartGoal1 = OwnedStart

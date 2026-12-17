@@ -1,27 +1,45 @@
-:- module(node_session_events, [subscribe/2, disconnect/1]).
+:- module(node_session_events, [subscribe/2, disconnect/1, peer_principal/3,
+    validate_peer_fields/2, with_remote_spawn/4, wrap_start/3, incoming/5, close_remote/3]).
 
-/** <module> Local actor events for an opted-in WebSocket toplevel
+/** <module> Opt-in actor events for one WebSocket toplevel
 
-The server supplies the root and queue. A principal, socket, actor name or
-client-supplied PID alone is never sufficient. Only local children observed
-at startup enter the tree. Retire after monitor events have been emitted.
+The trace key is independent of the execution lineage (which can serve
+multiple roots). Only a configured pair of mutually credentialed peers
+exchanges keys. The home node alone maps a key back to a browser queue.
+A remote branch reports back through the socket that spawned it.
 */
 
 :- use_module(actors, []).
 :- use_module(node_lifetime, []).
+:- use_module(node_runtime_state, [current_node_url/1, current_node_value/2]).
+:- use_module(node_auth, [principal_has_capability/2]).
+:- use_module(library(crypto)).
+:- use_module(library(time)).
 
-:- dynamic member_of/3.  % canonical PID, canonical toplevel PID, relay queue
+:- dynamic member_of/3, home/3, forwarded/2, remote_child/3.
+% member_of(CanonicalPid, local(Key) or branch(Key), owning transport queue).
+% home(Key, CanonicalRoot, BrowserQueue). forwarded(Key, PeerURL).
+:- thread_local spawning/3, starting/4.
+:- meta_predicate with_remote_spawn(+, +, +, 0).
 :- multifile actors:hook_observing/0, actors:hook_observe/1, actors:hook_pid_retired/1.
+:- multifile distribution:hook_peer_command/3, distribution:hook_peer_event/2,
+             distribution:hook_remote_actor/1, distribution:hook_remote_down/3,
+             distribution:hook_peer_closed/1.
 
 subscribe(Pid, Queue) :-
     actors:canonical_pid(Pid, Root),
+    crypto_n_random_bytes(24, Bytes), hex_bytes(Hex, Bytes), atom_string(Hex, Key),
     with_mutex(session_events,
         ( node_lifetime:connection_owns(Queue, Root),
-          assertz(member_of(Root, Root, Queue)) )).
+          assertz(home(Key, Root, Queue)),
+          assertz(member_of(Root, local(Key), Queue)) )).
 
 disconnect(Queue) :-
-    with_mutex(session_events, retractall(member_of(_, _, Queue))).
+    forall(home(_, Root, Queue), retire(Root)),
+    with_mutex(session_events,
+        ( retractall(member_of(_, _, Queue)), retractall(remote_child(_, _, Queue)) )).
 
+actors:hook_observing :- node_session_events:starting(_, _, _, _).
 actors:hook_observing :- node_session_events:member_of(_, _, _).
 actors:hook_observe(Event) :- node_session_events:observe(Event).
 actors:hook_pid_retired(Pid) :- node_session_events:retire(Pid).
@@ -29,19 +47,152 @@ actors:hook_pid_retired(Pid) :- node_session_events:retire(Pid).
 retire(Pid) :-
     (   member_of(Pid, _, _)
     ->  with_mutex(session_events,
-            ( retractall(member_of(_, Pid, _)), retractall(member_of(Pid, _, _)) ))
+            ( retractall(member_of(Pid, _, _)),
+              ( retract(home(Key, Pid, _))
+              -> retractall(member_of(_, local(Key), _)), retractall(remote_child(_, local(Key), _))
+              ;  true )
+            )),
+        ( nonvar(Key), retract(forwarded(Key, Peer))
+        -> catch(call_with_time_limit(1, distribution:notify_existing_peer(Peer,
+                    json{command:actor_trace_close, actor_trace:Key})), _, true)
+        ; true )
     ;   true
     ).
 
-observe(spawned(Parent, Pid, Goal, _)) :-
-    ground(Parent), ground(Pid),
-    member_of(Parent, Root, Queue),
-    node_lifetime:connection_owns(Queue, Pid),
+% Header-based internal transport privileges alone never authorize tracing.
+peer_principal(Request, Principal, Tagged) :-
+    (   is_dict(Principal), principal_has_capability(Principal, internal_transport),
+        trace_peer(Peer, Stored), atom_string(Peer, Principal.id),
+        memberchk(authorization(Header), Request),
+        split_string(Header, " \t", " \t", [Scheme, Presented]),
+        string_lower(Scheme, "bearer"),
+        node_owner_tag:secure_eq_text(Presented, Stored)
+    ->  Tagged = Principal.put(trace_peer, Peer)
+    ;   Tagged = Principal
+    ).
+
+trace_peer(Peer, Stored) :-
+    current_node_value(actor_trace_peer, Peer), Peer \== none,
+    current_node_value(peer_transport_tokens, Out), memberchk(Peer-_, Out),
+    current_node_value(static_bearer_tokens, In), atom_string(Peer, Id),
+    member(token(Id, Stored, Caps), In), memberchk(internal_transport, Caps).
+
+validate_peer_fields(Dict, Principal) :-
+    (   get_dict(actor_trace, Dict, _)
+    ->  require_peer(Principal, _)
+    ;   true
+    ).
+
+require_peer(Principal, Peer) :-
+    (   is_dict(Principal), get_dict(trace_peer, Principal, Peer)
+    ->  true
+    ;   throw(error(permission_error(use, actor_trace, peer), _))
+    ).
+
+distribution:hook_peer_command(Node, Dict, Out) :-
+    node_session_events:decorate(Node, Dict, Out).
+distribution:hook_peer_event(Node, Dict) :-
+    node_session_events:forward(Node, Dict).
+
+% Only the successful remote spawn path associates a remote PID with a
+% trace. A monitor on a guessed or unrelated remote PID confers no access.
+distribution:hook_remote_actor(Pid) :- node_session_events:remember_child(Pid).
+distribution:hook_remote_down(Pid, Entries, Reason) :-
+    node_session_events:report_monitors(Pid, Entries, Reason).
+distribution:hook_peer_closed(Node) :-
+    retractall(node_session_events:remote_child('@'(_, Node), _, _)).
+
+remember_child(Pid) :-
+    Pid = '@'(_, Peer), trace_peer(Peer, _), actors:event_self(Actor),
     with_mutex(session_events,
-        ( member_of(Parent, Root, Queue), assertz(member_of(Pid, Root, Queue)) )),
-    strip_module(Goal, _, Plain),
-    functor(Plain, Name, _),
-    emit(Root, Queue, Parent, Pid, spawn, Name).
+        ( member_of(Actor, Trace, Queue),
+          assertz(remote_child(Pid, Trace, Queue)) )).
+
+report_monitors(Pid, Entries, Reason) :-
+    retract(remote_child(Pid, Trace, _)),
+    forall((member(monitor(Watcher, _), Entries), member_of(Watcher, Trace, Queue)),
+           ignore(emit(Trace, Queue, Pid, Watcher, down, Reason))).
+
+% Decorate the command of an actual sending actor only. Never copy a key
+% from a goal, a browser command, an actor option or a transit message.
+decorate(Node, Dict, Out) :-
+    get_dict(command, Dict, Command), memberchk(Command, [spawn,send,exit]),
+    get_dict(lineage, Dict, _),
+    actors:event_self(Actor), member_of(Actor, Trace, _),
+    trace_peer(Node, _), actors:pid_local(Actor, Id), number_string(Id, From),
+    (   Trace = local(Key)
+    ->  Returning = false,
+        with_mutex(session_events,
+            ( home(Key, _, _),
+              ( forwarded(Key, Node) -> true
+              ; Command == spawn, assertz(forwarded(Key, Node)) ) ))
+    ;   Trace = branch(Key), Returning = true
+    ),
+    get_time(Sent),
+    Out = Dict.put(actor_trace, json{key:Key, from:From, returning:Returning, sent:Sent}).
+
+% The caller authenticates the peer at upgrade and preserves the owning
+% queue in the normal lifetime context. A return hop can only join a live
+% root on this node. There is no forwarding to a third node.
+source(Dict, Principal, Trace, '@'(Id, Peer)) :-
+    get_dict(actor_trace, Dict, Meta), is_dict(Meta),
+    require_peer(Principal, Peer), get_dict(lineage, Dict, _),
+    get_dict(sent, Meta, Sent), number(Sent),
+    get_dict(key, Meta, Key), string(Key), string_length(Key, 48),
+    get_dict(from, Meta, From), string(From), number_string(Id, From), integer(Id), Id > 0,
+    get_dict(returning, Meta, Return),
+    ( Return == true -> forwarded(Key, Peer), home(Key, _, _), Trace = local(Key)
+    ; Return == false, Trace = branch(Key) ).
+
+with_remote_spawn(Dict, Principal, Queue, Goal) :-
+    (   source(Dict, Principal, Trace, Parent)
+    ->  setup_call_cleanup(asserta(spawning(Trace, Parent, Queue), Ref), Goal, erase(Ref))
+    ;   call(Goal)
+    ).
+
+% The child may send or even exit before the spawn reply. Transfer its
+% parentage during bootstrap, before executing any user instructions.
+wrap_start(Pid, Goal, Wrapped) :-
+    (   spawning(Trace, Parent, Queue)
+    ->  Wrapped = node_session_events:start(Pid, Trace, Parent, Queue, Goal)
+    ;   Wrapped = Goal
+    ).
+
+start(Pid, Trace, Parent, Queue, Goal) :-
+    actors:canonical_pid(Pid, Global),
+    asserta(starting(Global, Trace, Parent, Queue)),
+    call(Goal).
+
+close_remote(Dict, Queue, Principal) :-
+    require_peer(Principal, _),
+    get_dict(actor_trace, Dict, Key), string(Key),
+    with_mutex(session_events,
+        ( retractall(member_of(_, branch(Key), Queue)), retractall(remote_child(_, branch(Key), Queue)) )).
+
+% Cross-node sends are recorded at the destination, once, only when its
+% local actor belongs to the SAME trace as the authenticated sender.
+incoming(Dict, Principal, Pid, Kind, Value) :-
+    (   integer(Pid), source(Dict, Principal, Trace, From),
+        actors:canonical_pid(Pid, To), member_of(To, Trace, Queue)
+    ->  ignore(emit_at(Trace, Queue, From, To, Kind, Value, Dict.actor_trace.sent))
+    ;   true
+    ).
+
+observe(spawned(Parent0, Pid, Goal, _)) :-
+    ground(Parent0), ground(Pid),
+    (   retract(starting(Pid, Trace, Parent, Queue))
+    ->  node_lifetime:connection_owns(Queue, Pid),
+        with_mutex(session_events,
+            ( (Trace = local(Key) -> home(Key, _, _) ; true),
+              assertz(member_of(Pid, Trace, Queue)) ))
+    ;   Parent = Parent0, member_of(Parent, Trace, Queue),
+        node_lifetime:connection_owns(Queue, Pid),
+        with_mutex(session_events,
+            ( member_of(Parent, Trace, Queue), assertz(member_of(Pid, Trace, Queue)) ))
+    ),
+    strip_module(Goal, _, Plain), functor(Plain, Functor, _),
+    ( Functor == ',' -> Name = actor ; Name = Functor ),
+    emit(Trace, Queue, Parent, Pid, spawn, Name).
 observe(sent(system, _, To, down(Dead, _, Reason))) :-
     !, pair(Dead, To, down, Reason).
 observe(sent(From, _, To, Message)) :- pair(From, To, send, Message).
@@ -52,20 +203,49 @@ observe(registered(Name, Pid)) :- pair(Pid, Pid, registered, Name).
 
 pair(From, To, Kind, Value) :-
     ground(From), ground(To),
-    member_of(From, Root, Queue),
-    member_of(To, Root, Queue),
-    emit(Root, Queue, From, To, Kind, Value).
+    member_of(From, Trace, Queue), member_of(To, Trace, _),
+    emit(Trace, Queue, From, To, Kind, Value).
 
-% Never hold up an actor on a slow client or invoke user portray hooks.
-emit(Root, Queue, From, To, Kind, Value) :-
-    message_queue_property(Queue, size(Size)), Size < 128,
-    actors:pid_local(Root, R), actors:pid_local(From, F), actors:pid_local(To, T),
-    number_string(R, Session), number_string(F, Sender), number_string(T, Receiver),
+endpoint('@'(Id, Node), Text, Node) :-
+    integer(Id), atom(Node), number_string(Id, Text).
+
+emit(Trace, Queue, From, To, Kind, Value) :-
+    get_time(Time), emit_at(Trace, Queue, From, To, Kind, Value, Time).
+
+emit_at(Trace, Queue, From, To, Kind, Value, Time) :-
+    endpoint(From, F, FN), endpoint(To, T, TN),
     Options = [quoted(true), portray(false), attributes(ignore), max_depth(6), cycles(true)],
     (   write_length(Value, _, [max_length(160)|Options])
     ->  term_string(Value, Text, Options)
     ;   Text = "…"
     ),
-    Frame = json{type:actor_event, session:Session, from:Sender, to:Receiver,
-                 kind:Kind, text:Text},
-    thread_send_message(Queue, '$session_event'(Frame), [timeout(0)]).
+    Event = json{time:Time, from:F, to:T, from_node:FN, to_node:TN, kind:Kind, text:Text},
+    (   Trace = local(Key)
+    ->  browser(Key, Event)
+    ;   Trace = branch(Key),
+        enqueue(Queue, Event.put(_{type:peer_actor_event, key:Key}))
+    ).
+
+% Rebuild the public frame from an allowlist. No key or transport metadata
+% ever reaches the browser, even for an authenticated peer.
+forward(Peer, Dict) :-
+    get_dict(key, Dict, Key), string(Key), forwarded(Key, Peer),
+    current_node_url(Self),
+    get_dict(from_node, Dict, FN), get_dict(to_node, Dict, TN),
+    atom_string(Peer, Remote), atom_string(Self, Local),
+    memberchk(FN, [Local, Remote]), TN == Remote,
+    get_dict(from, Dict, F), get_dict(to, Dict, T),
+    string(F), string(T), string_length(F, FL), FL =< 40, string_length(T, TL), TL =< 40,
+    get_dict(kind, Dict, Kind), memberchk(Kind, ["spawn","send","exit","exited","down","registered"]),
+    get_dict(text, Dict, Text), string(Text), string_length(Text, Len), Len =< 160,
+    get_dict(time, Dict, Time), number(Time),
+    browser(Key, json{time:Time, from:F, to:T, from_node:FN, to_node:TN, kind:Kind, text:Text}).
+
+browser(Key, Event) :-
+    home(Key, Root, Queue), actors:pid_local(Root, R), number_string(R, Session),
+    enqueue(Queue, Event.put(_{type:actor_event, session:Session})).
+
+enqueue(Queue, Frame) :-
+    catch(( message_queue_property(Queue, size(Size)), Size < 128,
+            thread_send_message(Queue, '$session_event'(Frame), [timeout(0)]) ),
+          error(existence_error(message_queue, _), _), fail).

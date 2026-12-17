@@ -3694,6 +3694,29 @@ test(session_events_exclude_cross_socket_messages) :-
                 ), ws_close(Right, 1000, "done")),
             ws_close(Left, 1000, "done"))).
 
+test(session_events_reject_client_trace_fields) :-
+    with_node_server_options([auth(open)], URI,
+        setup_call_cleanup(ws_open(URI, WS),
+            ( ws_send_json(WS, json{command:toplevel_spawn, actor_trace:json{key:"fake"}}),
+              ws_receive_json(WS, Rejected),
+              assertion(Rejected.type == "error"),
+              ws_send_json(WS, json{command:actor_trace_close}),
+              ws_receive_json(WS, Close),
+              assertion(Close.type == "error"),
+              event_root(WS, true, Pid),
+              event_call(WS, Pid, "self(Me),send(Me,ok)", [Frame]),
+              assertion(Frame.text == "ok"),
+              assertion(\+ get_dict(key, Frame, _))
+            ), ws_close(WS, 1000, "done"))).
+
+test(session_events_headers_do_not_grant_trace_access) :-
+    Principal = principal{id:"http://localhost:9000", capabilities:[execute,internal_transport], unknown:false},
+    node_session_events:peer_principal([], Principal, Unchanged),
+    assertion(Unchanged == Principal),
+    catch(node_session_events:validate_peer_fields(json{actor_trace:"fake"}, Unchanged),
+          error(permission_error(use, actor_trace, peer), _), Denied = true),
+    assertion(Denied == true).
+
 test(session_events_opt_in_only) :-
     with_node_server_options([auth(open)], URI,
         setup_call_cleanup(ws_open(URI, WS),

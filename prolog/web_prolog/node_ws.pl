@@ -262,7 +262,8 @@ ws_handler_open(Request, NodePort) :-
         Request,
         catch((   profile_check_route(ws),
                   ws_require_allowed_origin(Request),
-                  ws_principal(Request, Principal),
+                  ws_principal(Request, Principal0),
+                  node_session_events:peer_principal(Request, Principal0, Principal),
                   require_route_access(Principal, ws)
               ),
               Error,
@@ -684,6 +685,7 @@ ws_dispatch(Dict, Queue, Principal, ConnectionMeta) :-
             get_dict(command, Dict, Command0),
             atom_string(Command, Command0),
             enforce_ws_command_rate_limit(Principal, Command),
+            node_session_events:validate_peer_fields(Dict, Principal),
             node_lifetime:with_wire_context(Dict, Queue, Principal,
                 node_lifetime:with_connection_spawn(
                     node_ws:ws_action(Command, Dict, Queue, Principal))),
@@ -716,6 +718,8 @@ ws_dispatch(Dict, Queue, Principal, ConnectionMeta) :-
 
 %!  ws_action(+Command, +Dict, +Queue, +Principal) is det.
 
+ws_action(actor_trace_close, Dict, Queue, Principal) :-
+    node_session_events:close_remote(Dict, Queue, Principal).
 ws_action(lineage_close, _, Queue, Principal) :-
     (principal_has_capability(Principal, internal_transport) -> true;
      throw(error(permission_error(use, transport_lineage, lineage_close), _))),
@@ -1040,7 +1044,8 @@ ws_action_spawn(Dict, Queue, Principal) :-
                                   BareOptions),
             with_public_execution_profile(
                 EffectiveProfile,
-                spawn(SpawnGoal, Pid, BareOptions)
+                node_session_events:with_remote_spawn(Dict, Principal, Queue,
+                    node_ws:spawn(SpawnGoal, Pid, BareOptions))
             ),
             assertz(ws_actor(Queue, Pid)),
             remember_ws_actor_metadata(Pid, Queue, Principal, actor),
@@ -1105,6 +1110,7 @@ ws_action_send(Dict, Queue, Principal) :-
     ws_read_term(message, MsgString, RawMessage),
     ws_import_browser_pids(Queue, RawMessage, Message0),
     ws_rewrite_browser_sender(Dict, Queue, Message0, Message),
+    node_session_events:incoming(Dict, Principal, Pid, send, Message),
     ws_send_message(Pid, Message).
 
 ws_send_message(Name, Message) :-
@@ -1231,6 +1237,7 @@ ws_action_exit(Dict, Queue, Principal) :-
     ->  true
     ;   Reason = kill
     ),
+    node_session_events:incoming(Dict, Principal, Pid, exit, Reason),
     exit(Pid, Reason).
 
 

@@ -75,6 +75,7 @@ Own hooks (multifile, implemented by the node layer in Phase 6):
     hook_connection_context/2, hook_transport_options/2,
     hook_ws_endpoint_override/2,
     hook_terminal_delivery/2, hook_terminal_prompt_queue/2,
+    hook_peer_command/3, hook_peer_event/2, hook_remote_down/3, hook_peer_closed/1,
     hook_command_context/2, hook_remote_actor/1, hook_remote_retired/1, hook_remote_spawn_start/1.
 
 :- dynamic ws_connection/4.
@@ -509,7 +510,7 @@ send_io_request(NodeURL, RequestId, ReplyQueue, Command) :-
             ( remote_connection_locked(NodeURL, Socket, _),
               with_mutex(distributed_io_requests,
                   assertz(pending_io_request(NodeURL, RequestId, ReplyQueue))),
-              ws_send_json(Socket, Command)
+              ws_send_json(NodeURL, Socket, Command)
             ))).
 
 io_request_result("ok") :- !.
@@ -640,7 +641,7 @@ remote_actor_send(Node, Pid, Message) :-
         with_mutex(Mutex,
             (remote_connection(Node, Socket, _),
              require_toplevel_correlation(Socket, Node),
-             ws_send_json(Socket, Command)))
+             ws_send_json(Node, Socket, Command)))
     ;   best_effort(remote_send_command(Node, Command))
     ).
 
@@ -813,9 +814,10 @@ remote_toplevel_local_option(io_target(_)).
                 *        WS WIRE CLIENT        *
                 *******************************/
 
-%!  ws_send_json(+WebSocket, +JSONDict) is det.
-ws_send_json(WebSocket, Dict0) :-
-    (hook_command_context(Dict0, JSONDict) -> true; JSONDict = Dict0),
+%!  ws_send_json(+Node, +WebSocket, +JSONDict) is det.
+ws_send_json(Node, WebSocket, Dict0) :-
+    (hook_command_context(Dict0, Dict) -> true; Dict = Dict0),
+    (hook_peer_command(Node, Dict, JSONDict) -> true; JSONDict = Dict),
     atom_json_dict(Text, JSONDict, []),
     ws_send(WebSocket, text(Text)).
 
@@ -835,7 +837,7 @@ remote_request_spawn(Node0, Command0, RemotePid) :-
                    acquire_spawn_connection(NodeURL, Socket, SpawnQueue),
                    call_cleanup(
                      (record_named_request(NodeURL, RequestId),
-                      ws_send_json(Socket, Command),
+                      ws_send_json(NodeURL, Socket, Command),
                      remote_wait_spawned(SpawnQueue, RequestId, RemotePid)),
                     clear_named_request(NodeURL,RequestId)),
                    release_spawn_queue(SpawnQueue))), Error, remote_spawn_error(Error)).
@@ -913,8 +915,16 @@ remote_send_command(Node0, Command) :-
     ws_mutex(NodeURL, ws_send_lock, Mutex),
     with_mutex(Mutex,
                ( remote_connection(NodeURL, Socket, _SpawnQueue),
-                 ws_send_json(Socket, Command)
+                 ws_send_json(NodeURL, Socket, Command)
                )).
+
+% Teardown notifications never establish or resurrect a transport.
+notify_existing_peer(Node, Dict) :-
+    ws_mutex(Node, ws_send_lock, Mutex),
+    with_mutex(Mutex,
+        ( ws_connection(Node, Socket, _, _)
+        -> atom_json_dict(Text, Dict, []), ws_send(Socket, text(Text))
+        ;  true )).
 
 %!  register_remote_pid(+CompoundPid, +Target) is det.
 %
@@ -980,11 +990,12 @@ remote_connection_locked(NodeURL, Socket, SpawnQueue) :-
         append(ExtraWSOptions, DefaultWSOptions, WSOptions),
         http_open_websocket(WsURL, Socket, WSOptions),
         % Read the stream property before the reader owns its input lock.
-        (ws_property(Socket, subprotocol(Protocol)),
+        stream_pair(Socket, Input, _),
+        (ws_property(Input, subprotocol(Protocol)),
          memberchk(Protocol,['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])
         -> assertz(ws_sync_connection(Socket)) ; true),
         message_queue_create(SpawnQueue),
-        (ws_property(Socket,subprotocol('web-prolog-sync-spawn-v1'))
+        (ws_property(Input,subprotocol('web-prolog-sync-spawn-v1'))
         -> assertz(spawn_correlated_queue(SpawnQueue)) ; true),
         %  The node layer wraps the reader goal with its logging scope
         %  through hook_connection_context/2.  Module-qualified so the
@@ -1050,6 +1061,9 @@ remote_ws_read_loop(NodeURL, Socket, SpawnQueue) :-
     ;   remote_ws_read_loop(NodeURL, Socket, SpawnQueue)
     ).
 
+remote_ws_dispatch(NodeURL, _, Dict) :-
+    get_dict(type, Dict, "peer_actor_event"), !,
+    best_effort(forall(hook_peer_event(NodeURL, Dict), true)).
 remote_ws_dispatch(NodeURL, SpawnQueue, Dict) :-
     (   get_dict(type, Dict, "io_reply"),
         get_dict(request_id, Dict, RequestId),
@@ -1154,7 +1168,8 @@ deliver_remote_down_via_controller(CompoundPid, Dict) :-
                     forall(member(monitor(Watcher, Ref), Entries),
                            actors:send_system(Watcher, down(CompoundPid, Ref, Reason)))
                 ))
-        )).
+        )),
+    forall(hook_remote_down(CompoundPid, Entries, Reason), true).
 
 normalize_remote_pid(Pid0, Pid) :-
     integer(Pid0),
@@ -1190,6 +1205,7 @@ remote_ws_connection_closed(NodeURL) :-
     ws_mutex(NodeURL, ws_connection_lock, Mutex),
     with_mutex(Mutex,
                remote_drop_connection(NodeURL)),
+    forall(hook_peer_closed(NodeURL), true),
     %  Controller-side connection-drop cleanup.  Walk the cross-node
     %  monitor table for pids on NodeURL and fire down/3 with
     %  reason=connection_closed to every watcher; drop target/link
