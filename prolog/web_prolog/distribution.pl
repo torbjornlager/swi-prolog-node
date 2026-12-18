@@ -110,25 +110,27 @@ best_effort_fail(Goal) :-
 %
 %   Generate a cryptographically random, never-reused ten-digit actor id.
 %   A mutex makes the uniqueness check and reservation atomic.
-%   The issued_id/1 fact acts as a lightweight claim so that
-%   concurrent spawners cannot pick the same id before the child
-%   thread asserts pid_thread/2.  Issued ids remain recorded after activation, failure, and death; they
-%   are never recycled during the runtime lifetime.
+%   The runtime-wide trie reserves each id before the child thread
+%   asserts pid_thread/2. Keep reservations after failure and death.
 %
 %   crypto_n_random_bytes/2 is deliberately used instead of
 %   random_between/3.  SWI-Prolog initializes the latter's pseudo-random
 %   state separately in every thread, making the first child spawn from
 %   each actor disproportionately expensive.  The CSPRNG adds defence in depth without that per-actor initialization cost.
-:- dynamic issued_id/1.
+:- dynamic issued_id_trie/1.
 
 make_id(Id) :-
     with_mutex('$make_id', (
+        (   issued_id_trie(Trie)
+        ->  true
+        ;   trie_new(Trie),
+            assertz(issued_id_trie(Trie))
+        ),
         repeat,
         random_actor_id(Id),
         \+ actors:pid_thread(Id, _),
-        \+ issued_id(Id),
-        !,
-        assertz(issued_id(Id))
+        trie_insert(Trie, Id, true),  % fails on a previous reservation
+        !
     )).
 
 random_actor_id(Id) :-
@@ -169,8 +171,7 @@ distribution_init_main_pid :-
         retractall(actors:main_pid(_)),
         assertz(actors:pid_thread(MainPid, MainThreadId)),
         assertz(actors:thread_pid(MainThreadId, MainPid)),
-        assertz(actors:main_pid(MainPid)),
-        ignore(issued_id(MainPid))
+        assertz(actors:main_pid(MainPid))
     ;   true
     ).
 

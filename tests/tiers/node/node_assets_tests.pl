@@ -122,7 +122,25 @@ missing_asset(Port) :-
     fetch(Port, '/manual', Status, _, _, _), assertion(Status == 500),
     fetch(Port, '/wasm/node.pl', Denied, _, _, _), assertion(Denied == 500).
 
+asset_cache_entries(Count) :-
+    aggregate_all(count,
+                  ( member(Name, ['WP_ASSET_ROOT', 'WP_WASM_SOURCE_DIR']),
+                    settings:setting_cache(env(Name), atom, _)
+                  ), Count).
+
+resolve_assets :-
+    node_asset_file('web/manual.html', _),
+    once(node_wasm_source_directory(_)).
+
 :- begin_tests(node_assets).
+
+test(repeated_asset_resolution_keeps_cache_bounded) :-
+    resolve_assets,
+    asset_cache_entries(Before),
+    forall(between(1, 100, _), resolve_assets),
+    asset_cache_entries(After),
+    assertion(After == Before).
+
 
 test(default_resolvers_preserve_checkout_paths) :-
     with_assets('', '',

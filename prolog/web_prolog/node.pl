@@ -196,6 +196,7 @@ Design notes:
 :- use_module(library(uri)).
 :- use_module(library(settings)).
 :- use_module(library(http/thread_httpd)).
+:- use_module(node_worker_stacks, []).
 :- use_module(library(http/http_dispatch)).
 :- use_module(library(http/http_files)).
 :- use_module(library(debug)).

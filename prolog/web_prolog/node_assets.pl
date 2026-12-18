@@ -14,9 +14,20 @@ layer; actor/source loading and lower-layer example helpers are independent.
 :- use_module(library(settings)).
 :- use_module(library(filesex), [directory_file_path/3]).
 
-:- setting(root, atom, env('WP_ASSET_ROOT', ''),
+% SWI 11.0.3 caches env(Name, Default) under env(Name), adding a
+% duplicate clause on every lookup. Keep explicit setting overrides and
+% read the environment directly for these two defaults.
+:- multifile settings:eval_default/3.
+
+settings:eval_default(node_asset_env(Name), atom, Value) :-
+    (   getenv(Name, Path)
+    ->  Value = Path
+    ;   Value = ''
+    ).
+
+:- setting(root, atom, node_asset_env('WP_ASSET_ROOT'),
            'Demonstrator root containing web/, img/ and examples/; empty uses the current checkout layout').
-:- setting(wasm_directory, atom, env('WP_WASM_SOURCE_DIR', ''),
+:- setting(wasm_directory, atom, node_asset_env('WP_WASM_SOURCE_DIR'),
            'Directory of allowlisted browser Prolog sources; empty follows the asset root or current runtime layout').
 
 %!  node_asset_file(+RelativePath, -File) is det.

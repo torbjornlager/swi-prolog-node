@@ -91,7 +91,7 @@ current_public_execution_namespace(Namespace) :-
 % Runtime-only namespace admission. No per-client tombstone is needed:
 % missing open namespaces reject writes; delegated closure markers live only
 % until their owning connection ends. All access is under actors_registry.
-:- dynamic open_namespace/1, namespace_connection/2, closed_lineage/2.
+:- dynamic open_namespace/1, namespace_connection/2, lineage_trie/2.
 :- multifile hook_namespace_closed/1, hook_connection_closed/1.
 
 open_client_namespace(Namespace) :-
@@ -108,18 +108,29 @@ close_client_namespace(Namespace) :-
     setup_call_cleanup(with_mutex(actors_registry,
         (   retractall(open_namespace(Namespace)),
             (Namespace = ws_lineage(Queue, Token), namespace_connection(Queue, _)
-            -> (closed_lineage(Queue,Token) -> true; assertz(closed_lineage(Queue,Token)))
+            -> remember_closed_lineage(Queue, Token)
             ;  true),
             actors:retire_registry_namespace(Namespace),
             forall(hook_namespace_closed(Namespace),true)
         )), true, true).
+
+% Allocate only for connections that actually close delegated lineages.
+% Lookup and destruction share actors_registry so no reader can hold a
+% stale trie handle across disconnect.
+remember_closed_lineage(Queue, Token) :-
+    (   lineage_trie(Queue, Trie)
+    ->  true
+    ;   trie_new(Trie),
+        assertz(lineage_trie(Queue, Trie))
+    ),
+    ignore(trie_insert(Trie, Token, true)).
 
 close_client_connection(Queue) :-
     setup_call_cleanup(with_mutex(actors_registry,
         (   forall(retract(namespace_connection(Queue, Namespace)),
                    close_client_namespace(Namespace)),
             actors:retire_registry_namespace(ws_lineage(Queue, _)),
-            retractall(closed_lineage(Queue, _)),
+            forall(retract(lineage_trie(Queue, Trie)), trie_destroy(Trie)),
             forall(hook_connection_closed(Queue),true)
         )), true, true).
 
@@ -130,6 +141,9 @@ managed_namespace(ws_client(_)).
 managed_namespace(isotope_session(_)).
 managed_namespace(ws_lineage(_, _)).
 namespace_is_open(ws_lineage(Queue, Token)) :-
-    namespace_connection(Queue, _), \+ closed_lineage(Queue, Token).
+    with_mutex(actors_registry,
+        ( namespace_connection(Queue, _),
+          \+ (lineage_trie(Queue, Trie), trie_lookup(Trie, Token, true))
+        )).
 namespace_is_open(ws_client(Id)) :- open_namespace(ws_client(Id)).
 namespace_is_open(isotope_session(Id)) :- open_namespace(isotope_session(Id)).

@@ -146,8 +146,25 @@ test(ws_disconnect_closes_base_and_delegated_namespaces) :-
        lookup(NS,base,undefined),lookup(Delegated,alias,undefined),
        with_public_execution_namespace(Delegated,catch(register_remote(late),Error,true)),
        closed_error(Error,Delegated),
-       assertion(\+node_execution_context:closed_lineage(Q,_)),
+       assertion(\+node_execution_context:lineage_trie(Q,_)),
        assertion(\+node_execution_context:namespace_connection(Q,_)))).
+
+test(lineage_tries_are_isolated_and_retired_on_disconnect) :-
+    with_connection(A, _, with_connection(B, _,
+      (assertion(\+ node_execution_context:lineage_trie(A,_)),
+       forall(between(1,1000,I),close_client_namespace(ws_lineage(A,I))),
+       close_client_namespace(ws_lineage(A,1)),
+       node_execution_context:lineage_trie(A,Trie),
+       assertion(trie_property(Trie,value_count(1000))),
+       client_namespace_status(ws_lineage(A,1),closed),
+       client_namespace_status(ws_lineage(B,1),open),
+       close_client_namespace(ws_lineage(B,1)),
+       close_client_connection(A),
+       assertion(\+ is_trie(Trie)),
+       assertion(\+ node_execution_context:lineage_trie(A,_)),
+       client_namespace_status(ws_lineage(A,1001),closed),
+       client_namespace_status(ws_lineage(B,1),closed),
+       client_namespace_status(ws_lineage(B,2),open)))).
 
 test(explicit_lineage_closure_blocks_reentry_only_for_that_lineage) :-
     with_connection(Q,NS,

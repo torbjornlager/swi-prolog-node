@@ -185,6 +185,7 @@ hooks. The composition spine and node-layer glue also live here.
 | [node_admin.pl](node_admin.pl) | Admin HTTP API. |
 | [node_startup_options.pl](node_startup_options.pl) | Node startup-option parsing. |
 | [node_runtime_state.pl](node_runtime_state.pl) | Per-node runtime state. |
+| [node_worker_stacks.pl](node_worker_stacks.pl) | Trim idle HTTP workers after 250 ms when combined stack capacity reaches 1.5 MiB and usage is below 25%. |
 | [node_version.pl](node_version.pl) | Node build/version information. |
 
 **Data & compatibility**

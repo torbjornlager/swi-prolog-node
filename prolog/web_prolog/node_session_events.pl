@@ -19,11 +19,11 @@ on the owning browser connection. Only the digest crosses the peer link.
 :- use_module(library(crypto)).
 :- use_module(library(time)).
 
-:- dynamic self_spawn/4.
+:- dynamic self_spawn/4, trace_clock/4.
 :- dynamic member_of/3, home/3, forwarded/2, remote_child/3.
 % member_of(CanonicalPid, local(Key), branch(Key) or wasm(Digest, Root), owning transport queue).
 % home(Key, CanonicalRoot, BrowserQueue). forwarded(Key, PeerURL).
-:- thread_local spawning/3, starting/4.
+:- thread_local spawning/4, starting/5.
 :- meta_predicate with_remote_spawn(+, +, +, 0).
 :- multifile actors:hook_observing/0, actors:hook_observe/1, actors:hook_pid_retired/1.
 :- multifile distribution:hook_self_spawn/3, distribution:hook_peer_command/3, distribution:hook_peer_event/2,
@@ -54,19 +54,29 @@ subscribe(Pid, Queue) :-
 disconnect(Queue) :-
     forall(home(_, Root, Queue), retire(Root)),
     with_mutex(session_events,
-        ( retractall(member_of(_, _, Queue)), retractall(remote_child(_, _, Queue)) )).
+        ( clear_members(_, Queue), retractall(remote_child(_, _, Queue)) )).
 
-actors:hook_observing :- node_session_events:starting(_, _, _, _).
+actors:hook_observing :- node_session_events:starting(_, _, _, _, _).
 actors:hook_observing :- node_session_events:member_of(_, _, _).
 actors:hook_observe(Event) :- node_session_events:observe(Event).
 actors:hook_pid_retired(Pid) :- node_session_events:retire(Pid).
 
+% Under session_events. A browser trace can have distinct owning queues.
+clear_members(Trace, Queue) :-
+    retractall(member_of(_, Trace, Queue)),
+    retractall(trace_clock(Trace, Queue, _, _)).
+
+remove_member(Pid) :-
+    forall(retract(member_of(Pid, Trace, Queue)),
+           ( member_of(_, Trace, Queue) -> true
+           ; retractall(trace_clock(Trace, Queue, _, _)) )).
+
 retire(Pid) :-
     (   member_of(Pid, _, _)
     ->  with_mutex(session_events,
-            ( retractall(member_of(Pid, _, _)),
+            ( remove_member(Pid),
               ( retract(home(Key, Pid, _))
-              -> retractall(member_of(_, local(Key), _)), retractall(remote_child(_, local(Key), _))
+              -> clear_members(local(Key), _), retractall(remote_child(_, local(Key), _))
               ;  true )
             )),
         ( nonvar(Key), retract(forwarded(Key, Peer))
@@ -158,7 +168,7 @@ hex_digit(C) :- code_type(C, xdigit(_)).
 
 close_browser(Dict, Queue) :-
     browser_group(Dict, Trace),
-    with_mutex(session_events, retractall(member_of(_, Trace, Queue))).
+    with_mutex(session_events, clear_members(Trace, Queue)).
 
 spawn_source(Dict, Principal, Queue, Trace, Parent) :-
     (   get_dict(self_spawn_ticket, Dict, Ticket)
@@ -179,14 +189,14 @@ spawn_source(Dict, Principal, Queue, Trace, Parent) :-
 decorate(Node, Dict, Out) :-
     get_dict(command, Dict, Command), memberchk(Command, [spawn,send,exit]),
     get_dict(lineage, Dict, _),
-    actors:event_self(Actor), member_of(Actor, Trace, _),
+    actors:event_self(Actor), member_of(Actor, Trace, Queue),
     trace_peer(Node, _), actors:pid_local(Actor, Id), number_string(Id, From),
     (   Trace = wasm(Digest, Root)
     ->  memberchk(Command, [send,exit]),
         Meta = json{browser:Root, digest:Digest}
     ;   native_meta(Trace, Node, Command, Meta)
     ),
-    get_time(Sent),
+    local_stamp(Trace, Queue, Sent),
     Out = Dict.put(actor_trace, Meta.put(_{from:From, sent:Sent})).
 
 native_meta(Trace, Node, Command, json{key:Key, returning:Returning}) :-
@@ -221,53 +231,59 @@ source_trace(Meta, Peer, Trace) :-
 
 with_remote_spawn(Dict, Principal, Queue, Goal) :-
     (   spawn_source(Dict, Principal, Queue, Trace, Parent)
-    ->  setup_call_cleanup(asserta(spawning(Trace, Parent, Queue), Ref), Goal, erase(Ref))
+    ->  ( Trace = branch(_), get_dict(actor_trace, Dict, Meta)
+        -> Anchor = peer(Meta.sent)
+        ;  Anchor = local ),
+        setup_call_cleanup(asserta(spawning(Trace, Parent, Queue, Anchor), Ref), Goal, erase(Ref))
     ;   call(Goal)
     ).
 
 % The child may send or even exit before the spawn reply. Transfer its
 % parentage during bootstrap, before executing any user instructions.
 wrap_start(Pid, Goal, Wrapped) :-
-    (   spawning(Trace, Parent, Queue)
-    ->  Wrapped = node_session_events:start(Pid, Trace, Parent, Queue, Goal)
+    (   spawning(Trace, Parent, Queue, Anchor)
+    ->  Wrapped = node_session_events:start(Pid, Trace, Parent, Queue, Anchor, Goal)
     ;   Wrapped = Goal
     ).
 
-start(Pid, Trace, Parent, Queue, Goal) :-
+start(Pid, Trace, Parent, Queue, Anchor, Goal) :-
     actors:canonical_pid(Pid, Global),
-    asserta(starting(Global, Trace, Parent, Queue)),
+    asserta(starting(Global, Trace, Parent, Queue, Anchor)),
     call(Goal).
 
 close_remote(Dict, Queue, Principal) :-
     require_peer(Principal, _),
     get_dict(actor_trace, Dict, Key), string(Key),
     with_mutex(session_events,
-        ( retractall(member_of(_, branch(Key), Queue)), retractall(remote_child(_, branch(Key), Queue)) )).
+        ( clear_members(branch(Key), Queue), retractall(remote_child(_, branch(Key), Queue)) )).
 
 % Cross-node sends are recorded at the destination, once, only when its
 % local actor belongs to the SAME trace as the authenticated sender.
 incoming(Dict, Principal, Pid, Kind, Value) :-
     (   integer(Pid), source(Dict, Principal, Trace, From),
         actors:canonical_pid(Pid, To), member_of(To, Trace, Queue)
-    ->  ignore(emit_at(Trace, Queue, From, To, Kind, Value, Dict.actor_trace.sent))
+    ->  ignore(peer_event(Trace, Queue, From, To, Kind, Value, Dict.actor_trace.sent))
     ;   true
     ).
 
 observe(spawned(Parent0, Pid, Goal, _)) :-
     ground(Parent0), ground(Pid),
-    (   retract(starting(Pid, Trace, Parent, Queue))
+    (   retract(starting(Pid, Trace, Parent, Queue, Anchor))
     ->  node_lifetime:connection_owns(Queue, Pid),
         with_mutex(session_events,
             ( (Trace = local(Key) -> home(Key, _, _) ; true),
               assertz(member_of(Pid, Trace, Queue)) ))
-    ;   Parent = Parent0, member_of(Parent, Trace, Queue),
+    ;   Anchor = local, Parent = Parent0, member_of(Parent, Trace, Queue),
         node_lifetime:connection_owns(Queue, Pid),
         with_mutex(session_events,
             ( member_of(Parent, Trace, Queue), assertz(member_of(Pid, Trace, Queue)) ))
     ),
     strip_module(Goal, _, Plain), functor(Plain, Functor, _),
     ( Functor == ',' -> Name = actor ; Name = Functor ),
-    emit(Trace, Queue, Parent, Pid, spawn, Name).
+    ( Anchor = peer(Sent)
+    -> peer_event(Trace, Queue, Parent, Pid, spawn, Name, Sent)
+    ;  emit(Trace, Queue, Parent, Pid, spawn, Name)
+    ).
 observe(sent(system, _, To, down(Dead, _, Reason))) :-
     % A self-routed spawn also has a controller monitor. Its delivery
     % hook reports the notification, including fast exits before registration.
@@ -287,7 +303,39 @@ endpoint('@'(Id, Node), Text, Node) :-
     integer(Id), atom(Node), number_string(Id, Text).
 
 emit(Trace, Queue, From, To, Kind, Value) :-
-    get_time(Time), emit_at(Trace, Queue, From, To, Kind, Value, Time).
+    local_stamp(Trace, Queue, Time),
+    emit_at(Trace, Queue, From, To, Kind, Value, Time).
+
+% Merge before delivery so a reply always sorts later. Native branches
+% share their home clock and preserve the original send time. Browser
+% children are spawned independently on each node: use the merged stamp
+% there so the first incoming message cannot precede the local spawn.
+peer_event(Trace, Queue, From, To, Kind, Value, Sent) :-
+    get_time(Now),
+    trace_stamp(Trace, Queue, Now, peer(Sent), Merged),
+    ( Trace = wasm(_, _) -> Time = Merged ; Time = Sent ),
+    emit_at(Trace, Queue, From, To, Kind, Value, Time).
+
+local_stamp(Trace, Queue, Time) :-
+    get_time(Now),
+    trace_stamp(Trace, Queue, Now, local, Time).
+
+% One clock per live trace and owning queue. A remote branch measures
+% elapsed time from the home node's spawn command. Local events advance
+% by at least one microsecond, even across a clock correction or tie.
+trace_stamp(Trace, Queue, Now, Source, Stamp) :-
+    with_mutex(session_events,
+        ( member_of(_, Trace, Queue),
+          ( retract(trace_clock(Trace, Queue, Offset, Last))
+          -> Floor is Last + 0.000001
+          ;  ( Trace = branch(_), Source = peer(Start)
+             -> Offset is Start - Now
+             ;  Offset = 0 ),
+             Floor is Now + Offset ),
+          ( Source = peer(Sent) -> Candidate = Sent ; Candidate is Now + Offset ),
+          Next is max(Candidate, Floor),
+          assertz(trace_clock(Trace, Queue, Offset, Next)),
+          Stamp = Next )).
 
 emit_at(Trace, Queue, From, To, Kind, Value, Time) :-
     endpoint(From, F, FN), endpoint(To, T, TN),

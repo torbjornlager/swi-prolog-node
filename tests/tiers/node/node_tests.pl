@@ -845,6 +845,20 @@ test(make_id_is_unique_ten_digit_integer,
     sort(Ids, Unique),
     length(Unique, UniqueLength).
 
+test(concurrent_ids_remain_reserved) :-
+    numlist(1, 2000, Jobs),
+    concurrent_maplist(mint_test_id, Jobs, Ids),
+    sort(Ids, Unique),
+    assertion(same_length(Ids, Unique)),
+    with_mutex('$make_id',
+        ( findall(T, distribution:issued_id_trie(T), [Trie]),
+          forall(member(Id, Ids), assertion(trie_lookup(Trie, Id, true))),
+          Ids = [First|_],
+          assertion(\+ trie_insert(Trie, First, true))
+        )).
+
+mint_test_id(_, Id) :- make_id(Id).
+
 test(rpc_localhost_finds_user_dispatcher_port) :-
     pick_free_port(Port),
     setup_call_cleanup(
@@ -3816,6 +3830,58 @@ test(browser_events_require_authenticated_peer_for_incoming_messages,
     node_session_events:incoming(json{actor_trace:json{browser:1234567890}},
                                  principal{}, 42, send, forged).
 
+% The browser receives each send on the destination socket, potentially
+% after the reply. The original sender's time must survive the round trip.
+test(session_events_causal_reply_across_skewed_clocks) :-
+    Trace = wasm(test_digest, 1234567890),
+    setup_call_cleanup(message_queue_create(Q),
+      setup_call_cleanup(
+        assertz(node_session_events:member_of(clock_actor, Trace, Q)),
+        ( get_time(Now), Sent is Now + 30,
+          From = '@'(1234567891, peer), To = '@'(1234567892, home),
+          node_session_events:emit(Trace, Q, From, To, spawn, worker),
+          node_session_events:peer_event(Trace, Q, From, To, send, first, Now),
+          thread_get_message(Q, '$session_event'(Spawn), [timeout(1)]),
+          thread_get_message(Q, '$session_event'(First), [timeout(1)]),
+          assertion(First.time > Spawn.time),
+          node_session_events:peer_event(Trace, Q, From, To, send, request, Sent),
+          node_session_events:emit(Trace, Q, To, From, send, answer),
+          thread_get_message(Q, '$session_event'(Request), [timeout(1)]),
+          thread_get_message(Q, '$session_event'(Reply), [timeout(1)]),
+          assertion(Request.time =:= Sent),
+          assertion(Reply.time > Request.time),
+          % The sender can lag the browser child's independent clock.
+          node_session_events:peer_event(Trace, Q, From, To, send, late, Now),
+          thread_get_message(Q, '$session_event'(Late), [timeout(1)]),
+          assertion(Late.time > Reply.time),
+          node_session_events:local_stamp(Trace, Q, Next),
+          assertion(Next > Late.time),
+          node_session_events:retire(clock_actor),
+          assertion(\+ node_session_events:trace_clock(Trace,Q,_,_)),
+          assertion(\+ node_session_events:local_stamp(Trace,Q,_))
+        ), node_session_events:disconnect(Q)),
+      message_queue_destroy(Q)).
+
+test(session_events_branch_clock_and_shared_queue_isolation) :-
+    A = branch("a"), B = branch("b"),
+    setup_call_cleanup(
+      ( assertz(node_session_events:member_of(clock_one,A,clock_queue)),
+        assertz(node_session_events:member_of(clock_two,A,clock_queue)),
+        assertz(node_session_events:member_of(clock_other,B,clock_queue)) ),
+      ( node_session_events:trace_stamp(A,clock_queue,150.0,peer(100.0),_),
+        node_session_events:trace_stamp(A,clock_queue,151.0,local,T),
+        assertion(T =:= 101.0),
+        node_session_events:retire(clock_one),
+        node_session_events:trace_stamp(A,clock_queue,149.0,local,Back),
+        assertion(Back > T),
+        node_session_events:trace_stamp(A,clock_queue,149.0,local,Tie),
+        assertion(Tie > Back),
+        node_session_events:trace_stamp(B,clock_queue,150.0,peer(20.0),_),
+        node_session_events:trace_stamp(B,clock_queue,151.0,local,Other),
+        assertion(Other =:= 21.0)
+      ), node_session_events:disconnect(clock_queue)),
+    assertion(\+ node_session_events:trace_clock(_,clock_queue,_,_)).
+
 test(browser_events_close_only_own_queue) :-
     Dict = json{browser_trace:json{root:1234567890,
         secret:"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
@@ -3823,10 +3889,15 @@ test(browser_events_close_only_own_queue) :-
     setup_call_cleanup(
         ( assertz(node_session_events:member_of(left, Trace, first)),
           assertz(node_session_events:member_of(right, Trace, second)) ),
-        ( node_session_events:close_browser(Dict, first),
+        ( node_session_events:local_stamp(Trace,first,_),
+          node_session_events:local_stamp(Trace,second,_),
+          node_session_events:close_browser(Dict, first),
+          assertion(\+ node_session_events:trace_clock(Trace,first,_,_)),
+          assertion(node_session_events:trace_clock(Trace,second,_,_)),
           assertion(\+ node_session_events:member_of(left, Trace, first)),
           assertion(node_session_events:member_of(right, Trace, second)) ),
-        retractall(node_session_events:member_of(_, Trace, _))).
+        (node_session_events:close_browser(Dict, first),
+         node_session_events:close_browser(Dict, second))).
 
 test(session_events_headers_do_not_grant_trace_access) :-
     Principal = principal{id:"http://localhost:9000", capabilities:[execute,internal_transport], unknown:false},
