@@ -19,7 +19,7 @@ inline.
 :- use_module(source_utils, []).
 :- use_module(statechart_actor, []).
 :- use_module(actor_api, []).
-:- use_module(actor_io_support, [actor_public_guard_prelude_text/1]).
+:- use_module(actor_io_support, []).
 :- use_module(node_runtime_state, [
     current_node_port/1,
     current_node_url/1,
@@ -71,11 +71,8 @@ actors:hook_spawn_options(Goal, Options0, Options) :-
                                               PreparedOptions),
     public_spawn_module_options(GoalModule, PlainGoal, PreparedOptions,
                                 ModuleOptions),
-    % Public profiles retain actor-local I/O wrappers.  The sandbox
-    % deliberately recognises these local predicates as actor I/O, whereas
-    % importing the shared precompiled implementation would expose them as
-    % ordinary stream-I/O predicates during goal validation.
-    node_lifetime:rehome_options([isolation_io(generated)|ModuleOptions], Options).
+    % Only import the explicit actor I/O API into public modules.
+    node_lifetime:rehome_options([isolation_io(public_io)|ModuleOptions], Options).
 actors:hook_spawn_options(_, Options0, Options) :-
     node_lifetime:rehome_options(Options0, Options),
     Options0 \== Options.
@@ -366,13 +363,6 @@ isolation:prepare_source_options(SourceModule, Options0, Options) :-
     node_sandbox:sandbox_prepare_source_options(Profile, SourceModule,
                                                 Options0, Options).
 
-%  Public runtime guard prelude (was inject_public_runtime_guards in
-%  actor_source.pl).
-:- multifile isolation:extra_prelude_text/2.
-isolation:extra_prelude_text(_Options, Text) :-
-    current_public_execution_profile(_),
-    actor_public_guard_prelude_text(Text).
-
 %  Blacklist source rewriting (was public_goal_guard calls in
 %  source_loader.pl).
 :- multifile isolation:rewrite_source_text/3.
@@ -400,7 +390,21 @@ isolation:shared_database_module(SharedModule) :-
 %  did through the legacy import_actor_api/1.
 :- multifile isolation:prepare_module/3.
 isolation:prepare_module(Module, _GoalModule, _Options) :-
-    add_import_module(Module, actor_api, start).
+    add_import_module(Module, actor_api, start),
+    (   current_public_execution_profile(_)
+    ->  install_parent_guard(Module)
+    ;   true
+    ).
+
+% Use a strong import before loading user source and verify it again on
+% the post-load repair pass. A failing multifile hook would be skipped by
+% forall/2, so a failed binding must throw instead of failing silently.
+install_parent_guard(Module) :-
+    (   @(import(actor_io_support:'$parent'/1), Module),
+        predicate_property(Module:'$parent'(_), imported_from(actor_io_support))
+    ->  true
+    ;   throw(error(permission_error(import, procedure, '$parent'/1), _))
+    ).
 
 
                 /*******************************

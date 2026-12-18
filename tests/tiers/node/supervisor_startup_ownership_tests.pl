@@ -5,6 +5,14 @@
 :- use_module('../supervisor_startup_tests.pl', []).
 :- use_module(library(plunit)).
 
+% down/3 follows PID removal but can wake us before hook_pid_retired/1.
+% Keep the immediate PID assertion and bound the wait for hook completion.
+await_owner_removal(Pid) :-
+    (   node_lifetime:actor_owner(Pid, _)
+    ->  sleep(0.001), await_owner_removal(Pid)
+    ;   true
+    ).
+
 :- begin_tests(supervisor_startup_ownership).
 
 test(activated_failed_spawn_can_be_reclaimed_under_its_original_owner) :-
@@ -20,7 +28,7 @@ test(activated_failed_spawn_can_be_reclaimed_under_its_original_owner) :-
        setup_call_cleanup(true,
            (assertion(Error==owned_activation_error),
             assertion(\+ actors:resolve_actor_thread(Pid,_)),
-            assertion(\+ node_lifetime:actor_owner(Pid,_))),
+            call_with_time_limit(3, await_owner_removal(Pid))),
            test_supervisor_startup:stop_actor(Pid)))).
 
 test(never_activated_spawn_still_releases_ownership_immediately) :-

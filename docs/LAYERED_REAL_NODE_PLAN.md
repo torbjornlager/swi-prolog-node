@@ -166,10 +166,10 @@ triple):
 
 | hook | implemented by | purpose |
 |---|---|---|
-| `prepare_module(Module, GoalModule, Options)` | behaviours (statechart API import), distribution (`@`/2 op), node layer | extend the fresh actor module; all solutions run |
+| `prepare_module(Module, GoalModule, Options)` | behaviours (statechart API import), distribution (`@`/2 op), node layer | extend the fresh actor module, including the public `$parent/1` guard |
 | `prepare_goal(Module, Goal0, Goal)` | node layer | public-profile goal guard (today's `rewrite_goal_if_needed/3`) |
 | `prepare_source_options(SourceModule, Opts0, Opts)` | node layer | sandbox vetting of load options (today's `sandbox_prepare_source_options/4`) |
-| `extra_prelude_text(Options, Text)` | node layer | public runtime guard prelude; all solutions collected |
+| `extra_prelude_text(Options, Text)` | optional extensions | collect additional source preludes |
 | `rewrite_source_text(Module, Src0, Src)` | node layer | blacklist source rewriting |
 | `source_text_guard_active` | node layer | force src_uri through text (so rewriting applies) |
 | `shared_database_module(M)` | node layer | shared-db import + post-load shadow repair |

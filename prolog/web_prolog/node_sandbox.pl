@@ -10,6 +10,7 @@
     sandbox_check_source_text/3,
     sandbox_check_source_options/3,
     sandbox_prepare_source_options/4,
+    sandbox_prepare_ws_spawn/5,
     sandbox_prepare_public_spawn/5,
     sandbox_check_goal_with_source/4,
     sandbox_check_goal_with_options/4
@@ -223,10 +224,7 @@ sandbox_check_source_options(Profile, GoalModule, Options) :-
 %   `src_text/1` so the later actor/session load uses the same source text
 %   that was checked here.
 sandbox_prepare_source_options(Profile, GoalModule, Options0, Options) :-
-    must_be(list, Options0),
-    maplist(canonical_source_option_or_same, Options0, CanonicalOptions),
-    profile_check_spawn_options(Profile, CanonicalOptions),
-    profile_check_source_options(Profile, GoalModule, CanonicalOptions),
+    checked_source_options(Profile, GoalModule, Options0, CanonicalOptions),
     (   \+ sandbox_enabled
     ->  Options = CanonicalOptions
     ;   in_temporary_module(Module,
@@ -234,6 +232,31 @@ sandbox_prepare_source_options(Profile, GoalModule, Options0, Options) :-
                             prepare_source_options(Profile, Module, GoalModule,
                                                    CanonicalOptions, Options))
     ).
+
+checked_source_options(Profile, GoalModule, Options0, CanonicalOptions) :-
+    must_be(list, Options0),
+    maplist(canonical_source_option_or_same, Options0, CanonicalOptions),
+    profile_check_spawn_options(Profile, CanonicalOptions),
+    profile_check_source_options(Profile, GoalModule, CanonicalOptions).
+
+%!  sandbox_prepare_ws_spawn(+Profile, +GoalModule, +Goal, +Options0, -Options) is det.
+%
+%   Bare WebSocket spawns check the goal against the very sources just
+%   materialized here. Keep both the original and expanded option checks
+%   (e.g. src_uri becomes src_text). Never share this module across spawns.
+sandbox_prepare_ws_spawn(Profile, GoalModule, Goal, Options0, Options) :-
+    checked_source_options(Profile, GoalModule, Options0, Canonical),
+    (   \+ sandbox_enabled
+    ->  Options = Canonical,
+        check_spawn_goal_options(Profile, GoalModule, Goal, Options)
+    ;   in_temporary_module(Module,
+            sandbox_prepare_module(Module),
+            ( prepare_source_options(Profile, Module, GoalModule, Canonical, Options),
+              check_spawn_goal_options(Profile, GoalModule, Goal, Options),
+              sandbox_check_goal_in_module(Profile, Module, Goal)
+            ))
+    ).
+
 
 canonical_source_option_or_same(Option0, Option) :-
     (   canonical_source_option(Option0, Canonical)
@@ -348,10 +371,7 @@ sandbox_check_goal_with_source(Profile, GoalModule, Goal, SourceText0) :-
 %   Validate spawn source options and a spawn goal in one isolated actor
 %   module.
 sandbox_check_goal_with_options(Profile, GoalModule, Goal, Options) :-
-    profile_check_spawn_options(Profile, Options),
-    profile_check_source_options(Profile, GoalModule, Options),
-    profile_check_goal(Profile, Goal),
-    sandbox_check_spawn_options(Profile, Options),
+    check_spawn_goal_options(Profile, GoalModule, Goal, Options),
     (   \+ sandbox_enabled
     ->  true
     ;   in_temporary_module(Module,
@@ -362,23 +382,26 @@ sandbox_check_goal_with_options(Profile, GoalModule, Goal, Options) :-
     ).
 
 
+check_spawn_goal_options(Profile, GoalModule, Goal, Options) :-
+    profile_check_spawn_options(Profile, Options),
+    profile_check_source_options(Profile, GoalModule, Options),
+    profile_check_goal(Profile, Goal),
+    sandbox_check_spawn_options(Profile, Options).
+
 % Match actual public children: copied source and shared DB, without inheriting
 % the parent's private predicate implementations during temporary validation.
 sandbox_prepare_public_module(Module, GoalModule) :-
     without_public_execution_context(
         isolation:prepare_actor_module(Module, GoalModule,
-             [isolation_io(generated),inherit_goal_module(false)])).
+             [isolation_io(public_io),inherit_goal_module(false)])).
 
 sandbox_prepare_module(Module) :-
     sandbox_prepare_module(Module, actor).
 
 sandbox_prepare_module(Module, GoalModule) :-
     without_public_execution_context(
-        % Source validation must model the public actor's local I/O wrappers.
-        % The shared precompiled implementation is intentionally the trusted
-        % native default, not the public sandbox model.
         prepare_actor_module(Module, GoalModule,
-                             [isolation_io(generated)])
+                             [isolation_io(public_io)])
     ).
 
 
@@ -871,7 +894,17 @@ throw_forbidden_goal(Goal, Category) :-
 
 blacklisted_goal_in_context(Module, Goal, Category) :-
     blacklisted_goal_pattern(Goal, Category),
+    \+ actor_io_wrapper(Category, Module, Goal),
     \+ goal_shadowed_by_local_predicate(Module, Goal).
+
+% Only the six blacklisted signatures routed through the static template
+% qualify. Explicit system calls and unrelated imports stay restricted.
+actor_io_wrapper(iso_stream_io, Module, Goal) :-
+    atom(Module),
+    predicate_property(Module:Goal, imported_from(actor_io_template)),
+    functor(Goal, Name, Arity),
+    memberchk(Name/Arity, [read/1, write/1, writeq/1, write_canonical/1,
+                           write_term/2, format/3]).
 
 %  Goals that keep a goal to run later, in another thread or outside the
 %  public goal guard: event listeners (run by whoever broadcasts, such as

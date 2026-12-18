@@ -995,7 +995,9 @@ remote_connection_locked(NodeURL, Socket, SpawnQueue) :-
         internal_transport_ws_options(DefaultWSOptions),
         findall(O, (hook_transport_options(NodeURL, Os), member(O, Os)), ExtraWSOptions),
         append(ExtraWSOptions, DefaultWSOptions, WSOptions),
-        http_open_websocket(WsURL, Socket, WSOptions),
+        % Small actor messages alternate with replies on this persistent
+        % peer connection. Keep ordinary HTTP client defaults unchanged.
+        http_open_websocket(WsURL, Socket, [nodelay(true)|WSOptions]),
         % Read the stream property before the reader owns its input lock.
         stream_pair(Socket, Input, _),
         (ws_property(Input, subprotocol(Protocol)),

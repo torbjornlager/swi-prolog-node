@@ -37,10 +37,10 @@ on authenticated node transports; browser-supplied lineage is rejected.
 :- setting(principal_cpu_seconds, number, 30, 'Aggregate subtree CPU seconds per window').
 :- setting(principal_cpu_window, number, 60, 'CPU accounting window in seconds').
 
-:- dynamic actor_owner/2, mailbox_count/2, principal_lineage/3, lineage_in_use/2,
-           delegated_route/3, cpu_sample/2, cpu_account/4, cpu_watcher/3.
+:- dynamic actor_owner_row/4, mailbox_count/2, principal_lineage/3, lineage_in_use/2,
+           delegated_route/3, cpu_sample/2, cpu_account_row/5, cpu_watcher/3.
 :- thread_local owner_context/1, connection_spawn/0.
-:- dynamic lease_active/1.
+:- dynamic lease_active/1, last_account_sweep/1.
 :- meta_predicate with_owner_context(+, +, +, 0), with_connection_spawn(0),
                   with_wire_context(+, +, +, 0), with_websocket_lease(+, 0).
 
@@ -56,10 +56,7 @@ current_owner_context(ctx(Scope, public(NS), NS, false, none)) :-
 
 with_owner_context(Principal, Carrier, Lineage0, Goal) :-
     principal_id(Principal, PrincipalId), lifetime_id(PrincipalId, Carrier, Id), scope(Scope),
-    prune_accounts,
-    with_mutex(node_subtree,
-        (cpu_account(Scope, Id, _, _) -> true;
-         get_time(Now), assertz(cpu_account(Scope, Id, Now, 0)))),
+    with_mutex(node_subtree, ensure_cpu_account(Scope, Id)),
     (principal_has_capability(Principal, admin) -> Owner = true; Owner = false),
     Context = ctx(Scope, Id, Lineage, Owner, Carrier),
     setup_call_cleanup(claim_lineage(Scope, Id, Carrier, Lineage0, Lineage, Use),
@@ -98,13 +95,77 @@ lifetime_id(Id, Carrier, anonymous(Carrier)) :-
     string(Id), sub_string(Id, 0, 5, _, "anon:"), !.
 lifetime_id(Id, _, Id).
 
-prune_accounts :-
+% A scope may contain thousands of anonymous(Token) accounts. Give the
+% dynamic predicate a selective first argument even when the scope and
+% principal functor are identical. The hash is only an index hint: every
+% operation still matches the full scope and principal, including on collision.
+% term_hash/2 leaves Key unbound for non-ground diagnostic enumerations.
+cpu_account_key(Scope, Id, Key) :-
+    term_hash(Scope-Id, Key).
+
+cpu_account(Scope, Id, Start, Used) :-
+    cpu_account_key(Scope, Id, Key),
+    cpu_account_row(Key, Scope, Id, Start, Used).
+
+insert_cpu_account(Scope, Id, Start, Used) :-
+    cpu_account_key(Scope, Id, Key),
+    assertz(cpu_account_row(Key, Scope, Id, Start, Used)).
+
+% All account maintenance runs under node_subtree. Only collection of
+% unrelated accounts is deferred. Check an existing owner's actual window
+% before reuse, including short windows and live policy changes.
+ensure_cpu_account(Scope, Id) :-
     get_time(Now),
-    with_mutex(node_subtree,
-      forall((cpu_account(S, Id, Start, _), scoped_limit(S, principal_cpu_window, W),
-              Now - Start >= W, \+ actor_owner(_, ctx(S, Id, _, _, _))),
-             (retractall(cpu_account(S, Id, _, _)),
-              with_mutex(node_lineage, retractall(principal_lineage(S, account(Id), _)))))).
+    sweep_accounts_if_due(Now),
+    (   cpu_account(Scope, Id, Start, _)
+    ->  scoped_limit(Scope, principal_cpu_window, Window),
+        (   expired_account(Scope, Id, Start, Now, Window)
+        ->  remove_account(Scope, Id),
+            insert_cpu_account(Scope, Id, Now, 0)
+        ;   true
+        )
+    ;   insert_cpu_account(Scope, Id, Now, 0)
+    ).
+
+% Watcher retirement and request admission share the same sweep budget.
+% A backwards wall-clock adjustment must not inhibit future collection.
+sweep_accounts_if_due(Now) :-
+    (   last_account_sweep(Last), Now >= Last, Now - Last < 1
+    ->  true
+    ;   sweep_accounts(Now)
+    ).
+
+% Explicit maintenance always forces a sweep.
+prune_accounts :-
+    with_mutex(node_subtree, (get_time(Now), sweep_accounts(Now))).
+
+sweep_accounts(Now) :-
+    findall(S, cpu_account_row(_, S, _, _, _), Scopes0),
+    sort(Scopes0, Scopes),
+    forall(member(Scope, Scopes), sweep_scope_accounts(Scope, Now)),
+    retractall(last_account_sweep(_)),
+    assertz(last_account_sweep(Now)).
+
+sweep_scope_accounts(Scope, Now) :-
+    scoped_limit(Scope, principal_cpu_window, Window),
+    % Remove the exact fact already visited. Looking it up again by
+    % compound principal ID for every expired account stalls admissions
+    % when many anonymous accounts expire in the same interval.
+    forall((clause(cpu_account_row(_, Scope, Id, Start, _), true, Ref),
+            expired_account(Scope, Id, Start, Now, Window)),
+           (erase(Ref), remove_account_lineage(Scope, Id))).
+
+expired_account(Scope, Id, Start, Now, Window) :-
+    Now - Start >= Window,
+    \+ actor_owner(_, ctx(Scope, Id, _, _, _)).
+
+remove_account(Scope, Id) :-
+    cpu_account_key(Scope, Id, Key),
+    retractall(cpu_account_row(Key, Scope, Id, _, _)),
+    remove_account_lineage(Scope, Id).
+
+remove_account_lineage(Scope, Id) :-
+    with_mutex(node_lineage, retractall(principal_lineage(Scope, account(Id), _))).
 
 lineage_for(Scope, Id, Token) :- principal_lineage(Scope, Id, Token), !.
 lineage_for(Scope, Id, Token) :-
@@ -152,6 +213,32 @@ retained_client_namespace :-
     current_public_execution_namespace(Namespace),
     node_execution_context:client_namespace_status(Namespace,open).
 
+% Only expose scalar keys to JITI. Deep indexes on ctx/5 can retain
+% erased entries under churn (SWI-Prolog/swipl-devel#1671). Keep the
+% original terms unbound at the database call, including during removal.
+% Hashes select candidates only. Partial keys leave the hash unbound.
+owner_indexes(Key, Context, PidHash, AccountHash) :-
+    term_hash(Key, PidHash),
+    (   nonvar(Context), Context = ctx(Scope, Id, _, _, _)
+    ->  cpu_account_key(Scope, Id, AccountHash)
+    ;   true
+    ).
+
+insert_actor_owner(Key, Context, Ref) :-
+    owner_indexes(Key, Context, PidHash, AccountHash),
+    assertz(actor_owner_row(PidHash, AccountHash, Key, Context), Ref).
+
+actor_owner(Key, Context) :-
+    owner_indexes(Key, Context, PidHash, AccountHash),
+    actor_owner_row(PidHash, AccountHash, StoredKey, StoredContext),
+    StoredKey = Key, StoredContext = Context.
+
+remove_actor_owners(Key, Context) :-
+    owner_indexes(Key, Context, PidHash, AccountHash),
+    forall(( clause(actor_owner_row(PidHash, AccountHash, K, C), true, Ref),
+             K = Key, C = Context ),
+           erase(Ref)).
+
 actor_key(Pid, Key) :- actors:canonical_pid(Pid, Key).
 
 check_exit(Pid) :-
@@ -184,14 +271,14 @@ admit_actor(LocalPid, Options) :-
     actor_key(LocalPid, Key),
     with_mutex(node_subtree,
         (   check_actor_capacity(Context),
-            assertz(actor_owner(Key, Context)),
+            insert_actor_owner(Key, Context, _),
             assertz(mailbox_count(Key, 0))
         )),
     ensure_cpu_watcher(Context).
 admit_actor(LocalPid, Options) :-
     option(link(false), Options), !,
     scope(Scope), actor_key(LocalPid, Key),
-    assertz(actor_owner(Key, ctx(Scope, node, node, true, none))).
+    insert_actor_owner(Key, ctx(Scope, node, node, true, none), _).
 admit_actor(_, _).
 
 detached_context(Options, ctx(S, _, _, true, _), ctx(S, node, node, true, none)) :-
@@ -227,7 +314,7 @@ forget_actor(Pid) :-
     with_mutex(node_subtree,
         (   findall(Context, actor_owner(Key, Context), Contexts),
             charge_actor(Key),
-            retractall(actor_owner(Key, _)),
+            remove_actor_owners(Key, _),
             with_mutex(node_mailboxes, retractall(mailbox_count(Key, _))),
             retractall(cpu_sample(Key, _))
         )),
@@ -345,7 +432,10 @@ cpu_watch(Scope, Id) :-
             ->  retractall(cpu_watcher(Scope, Id, _)), Finished = true
             ;   Finished = false
             ))),
-    (Finished == true -> prune_accounts; cpu_watch(Scope, Id)).
+    (   Finished == true
+    ->  with_mutex(node_subtree, (get_time(Now), sweep_accounts_if_due(Now)))
+    ;   cpu_watch(Scope, Id)
+    ).
 charge_actor(Key) :-
     actor_owner(Key, ctx(Scope, Id, _, false, _)),
     actors:resolve_actor_thread(Key, T),
@@ -353,12 +443,19 @@ charge_actor(Key) :-
     retract(cpu_sample(Key, Previous)), !,
     assertz(cpu_sample(Key, CPU)), Delta is max(0, CPU - Previous),
     get_time(Now), scoped_limit(Scope, principal_cpu_window, Window),
-    (   retract(cpu_account(Scope, Id, Start, Used)), Now - Start < Window
+    charge_cpu_account(Scope, Id, Now, Window, Delta).
+charge_actor(_).
+
+% Called with node_subtree held. Charge only the selected account and
+% retain its epoch until the configured window rolls over.
+charge_cpu_account(Scope, Id, Now, Window, Delta) :-
+    cpu_account_key(Scope, Id, Key),
+    (   retract(cpu_account_row(Key, Scope, Id, Start, Used)), Now - Start < Window
     ->  Total is Used + Delta, Epoch = Start
     ;   Total = Delta, Epoch = Now
     ),
-    assertz(cpu_account(Scope, Id, Epoch, Total)).
-charge_actor(_).
+    assertz(cpu_account_row(Key, Scope, Id, Epoch, Total)).
+
 cpu_exhausted(Scope, Id, true) :-
     cpu_account(Scope, Id, _, Used), scoped_limit(Scope, principal_cpu_seconds, Limit),
     Used >= Limit, !.
@@ -420,7 +517,7 @@ lease_pings(Socket, Interval, Mutex) :-
 remember_remote(Pid) :-
     current_owner_context(Context), !,
     actor_key(Pid, Key),
-    with_mutex(node_subtree, assertz(actor_owner(Key, Context))).
+    with_mutex(node_subtree, insert_actor_owner(Key, Context, _)).
 remember_remote(_).
 
 check_term(Term) :- policy_limit(max_term_depth, Depth), check_depth(Term, Depth).
@@ -454,7 +551,7 @@ retire_unused_lineage(Scope, Lineage) :-
     \+ lineage_in_use(Scope, Lineage),
     \+ (actor_owner(Key, ctx(Scope, _, Lineage, false, _)),
          local_to_scope(Scope, Key)),
-    retractall(actor_owner(_, ctx(Scope, _, Lineage, false, _))),
+    remove_actor_owners(_, ctx(Scope, _, Lineage, false, _)),
     retractall(principal_lineage(Scope, tree(_, _), Lineage)).
 
 local_to_scope(Scope, Pid) :- in_scope(Scope, pid_utils:pid_local(Pid, _)).

@@ -1,6 +1,6 @@
 :- module(actor_io_support, [
     actor_io_prelude_text/1,
-    actor_public_guard_prelude_text/1
+    '$parent'/1
 ]).
 
 /** <module> Actor I/O Prelude Support (layer 1)
@@ -99,8 +99,7 @@ actor_io_prelude_text(Text) :-
         "    isolation:listing_private(What).\n"
     ], "", Text).
 
-actor_public_guard_prelude_text(Text) :-
-    atomics_to_string([
-        "'$parent'(_) :-\n",
-        "    throw(error(existence_error(procedure, '$parent'/1), _)).\n"
-    ], "", Text).
+% An explicit import masks actors:'$parent'/1 in public actor modules.
+% This static predicate carries no parent identity or per-actor state.
+'$parent'(_) :-
+    throw(error(existence_error(procedure, '$parent'/1), _)).

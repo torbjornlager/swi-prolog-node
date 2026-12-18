@@ -77,6 +77,7 @@
 ]).
 
 :- use_module(library(plunit), [run_tests/1]).
+:- use_module(library(prolog_wrap), [wrap_predicate/4, unwrap_predicate/2]).
 :- use_module(library(http/http_open)).
 :- use_module(library(http/http_client)).
 :- use_module(library(http/json)).
@@ -819,6 +820,81 @@ rp(left).
 rp(right).
 
 :- begin_tests(node).
+
+% Synthetic timestamps keep exact expiry boundaries independent of sleeps.
+log_test_append(Scope, Time, Capacity) :-
+    with_mutex(node_log,
+        transaction(node_log:append_at_locked(Scope, _{}, Time, "test", 0, Capacity))).
+
+log_test_prune(Scope, Cutoff, Capacity) :-
+    with_mutex(node_log, transaction(node_log:prune_locked(Scope, Cutoff, Capacity))).
+
+log_test_rows(Scope, Expected) :-
+    findall(Seq, node_log:node_log_event(Scope, Seq, _), Actual),
+    assertion(Actual == Expected),
+    length(Expected, Count),
+    assertion(node_log:node_log_state(Scope, _, Count, _, _)).
+
+test(log_fifo_capacity_and_reset,
+     [cleanup(node_log:clear_log_scope(test_fifo))]) :-
+    forall(between(1, 8, T), log_test_append(test_fifo, T, 4)),
+    log_test_rows(test_fifo, [5,6,7,8]),
+    log_test_prune(test_fifo, 0, 2),
+    log_test_rows(test_fifo, [7,8]),
+    log_test_append(test_fifo, 9, 0),
+    log_test_rows(test_fifo, []),
+    log_test_append(test_fifo, 10, 4),
+    log_test_rows(test_fifo, [10]),
+    node_log:clear_log_scope(test_fifo),
+    log_test_append(test_fifo, 11, 1),
+    log_test_rows(test_fifo, [1]).
+
+test(log_expiry_boundary_and_scopes,
+     [cleanup((node_log:clear_log_scope(test_age),node_log:clear_log_scope(test_other)))]) :-
+    forall(between(1, 5, T),
+           (log_test_append(test_age, T, 5), log_test_append(test_other, T, 2))),
+    log_test_prune(test_age, 3, 5),
+    log_test_rows(test_age, [3,4,5]),
+    log_test_prune(test_age, 6, 5),
+    log_test_rows(test_age, []),
+    log_test_rows(test_other, [4,5]).
+
+test(log_clock_reversal,
+     [cleanup(node_log:clear_log_scope(test_clock))]) :-
+    forall(member(T, [10,11,7,9,8,12]), log_test_append(test_clock, T, 6)),
+    log_test_prune(test_clock, 9, 6),
+    log_test_rows(test_clock, [1,2,4,6]),
+    log_test_append(test_clock, 13, 3),
+    log_test_rows(test_clock, [4,6,7]),
+    log_test_prune(test_clock, 12, 3),
+    log_test_rows(test_clock, [6,7]).
+
+log_test_writer(_) :-
+    forall(between(1, 100, _),
+           with_mutex(node_log, node_log:append_log_event_locked(test_writers, _{}))).
+
+test(log_concurrent_writers,
+     [cleanup(node_log:clear_log_scope(test_writers))]) :-
+    concurrent_maplist(log_test_writer, [a,b,c,d,e,f]),
+    node_log:current_log_capacity(Capacity),
+    First is max(1, 601-Capacity),
+    findall(N, between(First, 600, N), Expected),
+    log_test_rows(test_writers, Expected).
+
+test(log_append_expiry_and_rollback,
+     [cleanup(node_log:clear_log_scope(test_atomic))]) :-
+    forall(member(T, [10,11,12]), log_test_append(test_atomic, T, 3)),
+    with_mutex(node_log,
+        transaction(node_log:append_at_locked(test_atomic, _{}, 13, "test", 11, 3))),
+    log_test_rows(test_atomic, [2,3,4]),
+    catch(with_mutex(node_log,
+              transaction((node_log:append_at_locked(test_atomic, _{}, 14, "test", 13, 1),
+                           throw(interrupted)))), interrupted, true),
+    log_test_rows(test_atomic, [2,3,4]),
+    log_test_append(test_atomic, 15, 3),
+    log_test_rows(test_atomic, [3,4,5]).
+
+
 
 test(correlated_prompt_wire_decoder_returns_three_arguments) :-
     remote_protocol:ws_json_to_actor_event(
@@ -3562,6 +3638,46 @@ ws_receive_explicit_monitor_down(WS, Ref, Attempts, Down) :-
 test(ws_browser_local_pid_rejects_nonlocal_qualification) :-
     \+ node_ws:browser_local_pid(2159438818@'https://n3.example.com').
 
+test(ws_nodelay_only_after_upgrade) :-
+    with_node_server(URI,
+        setup_call_cleanup(
+            ( flag(ws_nodelay_calls, _, 0),
+              wrap_predicate(socket:tcp_setopt(_, Opt), count_ws_nodelay, Wrapped,
+                  ( Wrapped,
+                    ( Opt == nodelay -> flag(ws_nodelay_calls, N, N+1) ; true )
+                  )) ),
+            ( atom_concat(URI, '/node_info', Info),
+              read_json_answer(Info, _),
+              atom_concat(URI, '/ws', Endpoint),
+              read_text_status(Endpoint, Status, _),
+              assertion(Status \== 101),
+              flag(ws_nodelay_calls, Before, Before),
+              assertion(Before == 0),
+              setup_call_cleanup(ws_open(URI, WS),
+                  ( ws_send_json(WS, json{command:transport_hello,version:1,browser_pids:true}),
+                    ws_receive_json(WS, Welcome),
+                    assertion(Welcome.browser_pids == true),
+                    flag(ws_nodelay_calls, After, After),
+                    assertion(After == 1) ),
+                  catch(ws_close(WS,1000,done),_,true)) ),
+            unwrap_predicate(socket:tcp_setopt/2, count_ws_nodelay))).
+
+test(ws_nodelay_unavailable_stream) :-
+    node_ws:enable_ws_nodelay(none),
+    setup_call_cleanup(open_string("", In),
+        node_ws:enable_ws_nodelay(In), close(In)).
+
+test(ws_nodelay_peer_connect) :-
+    with_node_server(URI,
+        setup_call_cleanup(
+            wrap_predicate(websocket:http_open_websocket(_, _, Options),
+                inspect_peer_options, _Wrapped,
+                ( assertion(memberchk(nodelay(true), Options)),
+                  throw(peer_options_checked) )),
+            ( catch(distribution:remote_connection(URI, _, _), peer_options_checked, Checked = yes),
+              assertion(Checked == yes) ),
+            unwrap_predicate(websocket:http_open_websocket/3, inspect_peer_options))).
+
 test(ws_origin_no_header_allowed) :-
     %  Native (non-browser) clients -- including the cross-node
     %  WebSocket reader in actor.pl -- do not set Origin and must
@@ -3767,6 +3883,18 @@ event_reply(WS, Events) :-
     ->  Events = [Frame|More], event_reply(WS, More)
     ;   assertion(Frame.type == "success"), Events = []
     ).
+
+test(close_with_live_traced_roots) :-
+    with_node_server_options([auth(open)], URI,
+        ( atom_concat(URI, '/metrics', URL),
+          setup_call_cleanup(ws_open(URI, WS),
+              ( forall(between(1, 12, _), event_root(WS, true, _)),
+                trace_gauges(URL, [12,12,0,0])
+              ),
+              % ws_close rejects any data frame before the close reply.
+              ws_close(WS, 1000, "done")),
+          wait_until(trace_gauges(URL, [0,0,0,0]), 100)
+        )).
 
 test(session_trace_metrics) :-
     with_node_server_options([auth(open)], URI,
@@ -6077,8 +6205,119 @@ test(ws_remote_actor_requires_load_predicates_for_session_code,
                 catch(ws_close(WS, 1000, done), _, true)
             ))).
 
+assert_parent_hidden(Module) :-
+    assertion(predicate_property(Module:'$parent'(_), imported_from(actor_io_support))),
+    assertion(predicate_property(Module:'$parent'(_), static)),
+    catch((Module:'$parent'(Value), Result = exposed(Value)),
+          error(existence_error(procedure, '$parent'/1), _), Result = hidden),
+    assertion(Result == hidden).
+
+test(public_parent_guard_is_static,
+     [forall((member(Profile, [isobase,isotope,actor]),
+              member(Mode, [off,blacklist,whitelist])))]) :-
+    with_sandbox_mode(Mode,
+        with_public_execution_profile(Profile,
+            in_temporary_module(M,
+                isolation:prepare_actor_module(M, actor, [isolation_io(public_io)]),
+                ( assert_parent_hidden(M),
+                  assertion(\+ import_module(M, actor_io_support)),
+                  isolation:inject_extra_preludes([], Extras),
+                  assertion(Extras == [])
+                )))).
+
+test(public_parent_guard_survives_source_load) :-
+    with_sandbox_mode(blacklist,
+        with_public_execution_profile(actor,
+            in_temporary_module(M,
+                isolation:prepare_actor_module(M, actor,
+                    [isolation_io(public_io),src_text("guard_probe(ok).")]),
+                ( assertion(M:guard_probe(ok)),
+                  assert_parent_hidden(M)
+                )))).
+
+test(public_parent_guard_resists_mutation_across_actors) :-
+    with_public_execution_profile(actor,
+        in_temporary_module(A,
+            isolation:prepare_actor_module(A, actor, [isolation_io(public_io)]),
+            in_temporary_module(B,
+                isolation:prepare_actor_module(B, actor, [isolation_io(public_io)]),
+                ( catch(assertz(A:'$parent'(forged)), Error, true),
+                  assertion(nonvar(Error)),
+                  assertion(Error = error(permission_error(modify, static_procedure, _), _)),
+                  plunit_node:assert_parent_hidden(A),
+                  plunit_node:assert_parent_hidden(B)
+                )))).
+
+test(parent_guard_does_not_change_trusted_actor_module) :-
+    in_temporary_module(M, isolation:prepare_actor_module(M, actor, []),
+        assertion(\+ predicate_property(M:'$parent'(_), imported_from(actor_io_support)))).
+
+test(public_io_template_bindings) :-
+    in_temporary_module(M, node_sandbox:sandbox_prepare_module(M),
+        ( forall(member(Name/Arity,
+                       [nl/0,write/1,writeq/1,write_term/2,writeln/1,print/1,
+                        display/1,write_canonical/1,format/1,format/2,format/3,
+                        print_message/2,read/1,time/1,listing/0,listing/1]),
+                 ( functor(Head, Name, Arity),
+                   assertion(predicate_property(M:Head, imported_from(actor_io_template))),
+                   assertion(predicate_property(actor_io_template:Head, static))
+                 )),
+          assertion(\+ predicate_property(M:actor_term_output(_,_),
+                                           imported_from(actor_io_template))),
+          assertion(\+ predicate_property(M:write(_,_),
+                                           imported_from(actor_io_template)))
+        )).
+
+io_decision(M, Goal, Decision) :-
+    copy_term(Goal, Copy),
+    catch(( node_sandbox:sandbox_check_goal_in_module(actor, M, Copy)
+          -> Decision = allow ; Decision = fail ),
+          error(Error,_), (functor(Error, Kind, _), Decision = denied(Kind))).
+
+test(public_io_policy_equivalence,
+     [forall(member(Mode,[blacklist,whitelist]))]) :-
+    with_sandbox_mode(Mode,
+        in_temporary_module(Old,
+            isolation:prepare_actor_module(Old,actor,[isolation_io(generated)]),
+            in_temporary_module(New,node_sandbox:sandbox_prepare_module(New),
+                forall(member(Goal,
+                    [read(_),write(ok),writeq(ok),write_canonical(ok),nl,
+                     format(string(_),'~w',[ok]),write_term(ok,[]),
+                     format('~@',[true]),write_term(ok,[portray_goal(true)]),
+                     system:write(ok),write(user_output,ok),read(user_input,_),
+                     open(path,read,_),current_output(_),time(shell(command)),
+                     listing,listing(local_fact/1)]),
+                    ( plunit_node:io_decision(Old, Goal, Prior),
+                      plunit_node:io_decision(New, Goal, Now),
+                      assertion(Goal-Now == Goal-Prior)
+                    ))))).
+
+test(public_io_separate_actor_contexts) :-
+    with_node_server_options([profile(actor),sandbox(blacklist)], URI,
+        setup_call_cleanup(ws_open(URI, A),
+            setup_call_cleanup(ws_open(URI, B),
+                ( ws_send_json(A,json{command:spawn,goal:"local_value(V), write(V)",
+                                      options:"[src_text('local_value(alpha).')]"}),
+                  ws_send_json(B,json{command:spawn,goal:"local_value(V), write(V)",
+                                      options:"[src_text('local_value(beta).')]"}),
+                  ws_receive_json_first_of(A,["output","error"],RA),
+                  ws_receive_json_first_of(B,["output","error"],RB),
+                  assertion(RA.data == "alpha"),
+                  assertion(RB.data == "beta")
+                ), catch(ws_close(B,1000,done),_,true)),
+            catch(ws_close(A,1000,done),_,true))).
+
+test(public_io_shadow_only_in_defining_module) :-
+    in_temporary_module(A,node_sandbox:sandbox_prepare_module(A),
+        in_temporary_module(B,node_sandbox:sandbox_prepare_module(B),
+            ( isolation:load_source_text("write(local_only).", A, io_shadow_test),
+              assertion(\+ predicate_property(A:write(_), imported_from(_))),
+              assertion(predicate_property(B:write(_), imported_from(actor_io_template))),
+              assertion(predicate_property(actor_io_template:write(_), static))
+            ))).
+
 test(public_spawn_cannot_override_goal_module_isolation,
-     true(Options == [isolation_io(generated),
+     true(Options == [isolation_io(public_io),
                       inherit_goal_module(false)])) :-
     with_sandbox_mode(off,
         with_public_execution_profile(actor,
@@ -8837,6 +9076,73 @@ test(ws_shipped_yield_callback_uses_destination_context) :-
             catch(ws_close(WS,1000,done),_,true))).
 
 %  ---- WebSocket remote spawn tests ----
+
+% Count actual validation loads on the WebSocket reader and spawn paths.
+% The public spawn hook and the worker still validate independently.
+test(ws_spawn_single_validation,
+     [forall(member(Mode,[blacklist,whitelist]))]) :-
+    with_node_server_options([profile(actor),sandbox(Mode)], URI,
+        setup_call_cleanup(
+            ( flag(ws_validation_loads, _, 0),
+              wrap_predicate(node_sandbox:load_source_text_checked(_,Text,_,_),
+                  count_ws_loads, Wrapped,
+                  ( ( Text == "ws_once_fact(ok)."
+                    -> flag(ws_validation_loads, N, N+1)
+                    ;  true ),
+                    Wrapped ))
+            ),
+            setup_call_cleanup(ws_open(URI, WS),
+                ( ws_send_json(WS,json{command:spawn,goal:"ws_once_fact(ok)",
+                      options:"[src_text('ws_once_fact(ok).'),monitor(true)]"}),
+                  ws_receive_json_first_of(WS,["error","spawned"],Reply),
+                  assertion(Reply.type == "spawned"),
+                  flag(ws_validation_loads, Count, Count),
+                  assertion(Count == 3)
+                ), catch(ws_close(WS,1000,done),_,true)),
+            unwrap_predicate(node_sandbox:load_source_text_checked/4,count_ws_loads))).
+
+test(ws_spawn_validation_rejects_unsafe_input,
+     [forall((member(Mode,[blacklist,whitelist]),
+              member(Goal-Source,["shell(command)"-"safe_fact.",
+                                  "bad"-"bad :- shell(command).",
+                                  "true"-":- fail."])))]) :-
+    with_node_server_options([profile(actor),sandbox(Mode)], URI,
+        setup_call_cleanup(ws_open(URI, WS),
+            ( term_string([src_text(Source)],Options,[quoted(true)]),
+              ws_send_json(WS,json{command:spawn,goal:Goal,options:Options}),
+              ws_receive_json_first_of(WS,["error","spawned"],Reply),
+              assertion(Reply.type == "error"),
+              ws_send_json(WS,json{command:spawn,goal:"safe_fact",
+                         options:"[src_text('safe_fact.')]"}),
+              ws_receive_json_first_of(WS,["error","spawned"],Next),
+              assertion(Next.type == "spawned")
+            ), catch(ws_close(WS,1000,done),_,true))).
+
+% Check rejection at the WebSocket boundary itself. Later actor checks
+% could otherwise hide a missing goal or option check here.
+test(ws_spawn_validation_boundary,
+     [forall(member(Mode,[blacklist,whitelist])),
+      throws(error(permission_error(_,_,_),_))]) :-
+    with_sandbox_mode(Mode,
+        node_sandbox:sandbox_prepare_ws_spawn(actor,user,shell(command),
+            [src_text("safe_fact.")],_)).
+
+test(ws_spawn_validation_forbidden_node,
+     [throws(error(permission_error(option,sandboxed,node(_)),_))]) :-
+    with_sandbox_mode(blacklist,
+        node_sandbox:sandbox_prepare_ws_spawn(actor,user,true,
+            [node('file:///invalid')],_)).
+
+test(ws_spawn_validation_keeps_profile_without_sandbox,
+     [throws(error(profile_violation(_,_),_))]) :-
+    with_sandbox_mode(off,
+        node_sandbox:sandbox_prepare_ws_spawn(isobase,user,spawn(true),[],_)).
+
+test(ws_spawn_validation_materialized_profile,
+     [throws(error(profile_violation(_,_),_))]) :-
+    with_sandbox_mode(blacklist,
+        node_sandbox:sandbox_prepare_ws_spawn(isobase,user,true,
+            [src_list([(restricted :- spawn(true))])],_)).
 
 test(ws_bare_spawn_validates_before_source_fetch) :-
     with_node_server_options([profile(actor),sandbox(blacklist)],URI,

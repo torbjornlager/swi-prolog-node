@@ -60,8 +60,7 @@ actor-coupled.
     node layer's sandbox vetting of src_text/src_uri).  First
     solution wins; default identity.
   - extra_prelude_text(+Options, -Text): additional prelude sources to
-    load before the actor I/O prelude (the node layer's public runtime
-    guards).  All solutions are collected.
+    load before the actor I/O prelude. All solutions are collected.
   - rewrite_source_text(+Module, +Source0, -Source): rewrite source
     text before it is loaded (blacklist guard).  First solution wins;
     default identity.  The result then receives the same control_guard
@@ -153,8 +152,10 @@ spawn_predicate_indicator(PI) :-
 
 spawn_io_mode(Mode) :-
     must_be(nonvar, Mode),
-    (Mode == generated -> true ; Mode == precompiled -> true
-    ; domain_error(isolation_io_mode, Mode)).
+    (   memberchk(Mode, [public_io,generated,precompiled])
+    ->  true
+    ;   domain_error(isolation_io_mode, Mode)
+    ).
 
 source_utils:restore_serialized_term(Module, (Head :- Body0),
                                      (Head :- Body)) :-
@@ -456,6 +457,20 @@ prepare_actor_io(Module, Options, Options0, PreparedOptions) :-
 actor_io_mode(Options, Mode) :-
     option(isolation_io(Mode), Options, precompiled).
 
+prepare_actor_io_mode(public_io, Module, Options, Options) :-
+    !,
+    % Explicit list because the SWI export table can omit wrappers that
+    % redefine ISO built-ins. Import no other template or parent predicates.
+    PIs = [read/1, write/1, nl/0, writeq/1, write_canonical/1, write_term/2,
+           format/1, format/2, format/3, display/1, print/1, listing/0,
+           listing/1, writeln/1, print_message/2, time/1],
+    forall(member(Name/Arity, PIs),
+        ( functor(Head, Name, Arity),
+          redefine_system_predicate(Module:Head),
+          % Use SWI's weak binding as in use_module/1. A local definition
+          % can replace a wrapper without changing any other actor.
+          Module:'$import'(actor_io_template:Name/Arity, weak)
+        )).
 prepare_actor_io_mode(generated, _, Options, WithPrelude) :-
     !,
     inject_actor_io_prelude(Options, WithPrelude).
@@ -465,7 +480,7 @@ prepare_actor_io_mode(precompiled, Module, Options, Options) :-
 prepare_actor_io_mode(Mode, _, _, _) :-
     throw(error(domain_error(isolation_io_mode, Mode),
                 context(isolation:prepare_actor_module/3,
-                        'isolation_io must be generated or precompiled'))).
+                        'isolation_io must be generated, public_io or precompiled'))).
 
 restore_actor_io_import(Module, Options) :-
     actor_io_mode(Options, precompiled),

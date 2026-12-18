@@ -35,7 +35,10 @@ node-owner/admin observability.
            'Maximum recent log events returned through admin runtime').
 
 :- dynamic node_log_event/3.
-:- dynamic node_log_seq/2.
+% Scope, last sequence, retained count, last timestamp, last clock reversal.
+% The mutex serializes writers. Transactions keep the counters and rows
+% together even when a request is interrupted during eviction.
+:- dynamic node_log_state/5.
 :- dynamic node_log_activity/4.
 
 
@@ -45,11 +48,11 @@ node-owner/admin observability.
 clear_log_scope(Scope) :-
     with_mutex(
         node_log,
-        (
+        transaction((
             retractall(node_log_event(Scope, _, _)),
-            retractall(node_log_seq(Scope, _)),
+            retractall(node_log_state(Scope, _, _, _, _)),
             retractall(node_log_activity(Scope, _, _, _))
-        )
+        ))
     ).
 
 
@@ -179,10 +182,19 @@ current_node_log_runtime(json{
 
 
 append_log_event_locked(Scope, Event0) :-
-    prune_scope_locked(Scope),
-    next_log_seq_locked(Scope, Seq),
-    event_clock(Now, At),
     normalize_event_fields(Event0, Event1),
+    log_limits(Cutoff, Capacity),
+    event_clock(Now, At),
+    transaction(append_at_locked(Scope, Event1, Now, At, Cutoff, Capacity)).
+
+
+append_at_locked(Scope, Event1, Now, At, Cutoff, Capacity) :-
+    (   retract(node_log_state(Scope, Prev, Count0, Last, Reversal0))
+    ->  Seq is Prev + 1,
+        expire_locked(Scope, Cutoff, Reversal0, Count0, Count),
+        ( Now < Last -> Reversal = Seq ; Reversal = Reversal0 )
+    ;   Seq = 1, Count = 0, Reversal = 0
+    ),
     put_dict(Event1, _{
         seq:Seq,
         ts:Now,
@@ -191,7 +203,9 @@ append_log_event_locked(Scope, Event0) :-
         status:"info"
     }, Event),
     assertz(node_log_event(Scope, Seq, Event)),
-    enforce_capacity_locked(Scope).
+    Added is Count + 1,
+    trim_locked(Scope, Added, Capacity, Kept),
+    assertz(node_log_state(Scope, Seq, Kept, Now, Reversal)).
 
 
 finish_activity_locked(Scope, Kind, Key, Reason, Extra) :-
@@ -672,46 +686,60 @@ log_scope(Scope) :-
     ).
 
 
-prune_scope_locked(Scope) :-
+log_limits(Cutoff, Capacity) :-
     current_log_retention_seconds(RetentionSeconds),
     get_time(Now),
     Cutoff is Now - RetentionSeconds,
-    forget_expired_events_locked(Scope, Cutoff),
-    enforce_capacity_locked(Scope).
+    current_log_capacity(Capacity).
 
 
-forget_expired_events_locked(Scope, Cutoff) :-
-    (   node_log_event(Scope, Seq, Event),
-        get_dict(ts, Event, Ts),
-        Ts < Cutoff,
-        retract(node_log_event(Scope, Seq, Event)),
-        fail
-    ;   true
-    ).
+prune_scope_locked(Scope) :-
+    log_limits(Cutoff, Capacity),
+    transaction(prune_locked(Scope, Cutoff, Capacity)).
 
 
-enforce_capacity_locked(Scope) :-
-    current_log_capacity(Capacity),
-    findall(Seq, node_log_event(Scope, Seq, _), SeqList),
-    length(SeqList, Count),
-    Excess is Count - Capacity,
-    (   Excess > 0
-    ->  sort(SeqList, SortedSeqs),
-        take_prefix(Excess, SortedSeqs, DropSeqs),
-        forall(
-            member(Seq, DropSeqs),
-            retractall(node_log_event(Scope, Seq, _))
+prune_locked(Scope, Cutoff, Capacity) :-
+    (   node_log_state(Scope, Seq, Count, Last, Reversal)
+    ->  expire_locked(Scope, Cutoff, Reversal, Count, Live),
+        trim_locked(Scope, Live, Capacity, Kept),
+        (   Kept =:= Count
+        ->  true
+        ;   retract(node_log_state(Scope, Seq, Count, Last, Reversal)),
+            assertz(node_log_state(Scope, Seq, Kept, Last, Reversal))
         )
     ;   true
     ).
 
 
-next_log_seq_locked(Scope, Seq) :-
-    (   retract(node_log_seq(Scope, Seq0))
-    ->  Seq is Seq0 + 1
-    ;   Seq = 1
-    ),
-    assertz(node_log_seq(Scope, Seq)).
+% assertz/1 gives FIFO order within each scope. After a backwards clock
+% step, check all timestamps until the pre-step prefix has aged out.
+expire_locked(Scope, Cutoff, Reversal, Count, Live) :-
+    (   node_log_event(Scope, First, Event)
+    ->  (   First < Reversal
+        ->  findall(Ref,
+                    ( clause(node_log_event(Scope, _, E), true, Ref),
+                      E.ts < Cutoff
+                    ), Expired),
+            maplist(erase, Expired),
+            length(Expired, N),
+            Live is Count - N
+        ;   Event.ts < Cutoff
+        ->  retract(node_log_event(Scope, First, _)),
+            Next is Count - 1,
+            expire_locked(Scope, Cutoff, Reversal, Next, Live)
+        ;   Live = Count
+        )
+    ;   Live = 0
+    ).
+
+
+trim_locked(Scope, Count, Capacity, Kept) :-
+    (   Count > Capacity, Count > 0
+    ->  once(retract(node_log_event(Scope, _, _))),
+        Next is Count - 1,
+        trim_locked(Scope, Next, Capacity, Kept)
+    ;   Kept = Count
+    ).
 
 
 event_clock(Now, At) :-

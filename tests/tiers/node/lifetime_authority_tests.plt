@@ -91,11 +91,79 @@ test(bound_context_does_not_select_outer_or_public_fallback) :-
 test(bound_actor_context_does_not_select_public_fallback) :-
     self(Self), node_lifetime:actor_key(Self,Key),
     setup_call_cleanup(
-        assertz(node_lifetime:actor_owner(Key,ctx(test_scope,test_id,test_lineage,true,none)),Ref),
+        node_lifetime:insert_actor_owner(Key,ctx(test_scope,test_id,test_lineage,true,none),Ref),
         with_public_execution_profile(actor,
             (assertion(current_owner_context(ctx(_,_,_,true,_))),
              assertion(\+ current_owner_context(ctx(_,_,_,false,_))))),
         erase(Ref)).
+
+test(owner_hash_collision_never_grants_or_removes_another_owner) :-
+    snapshot((
+        Key = actor(test_pid), C = ctx(node_port(-1), anonymous(a), l, false, ws),
+        node_lifetime:owner_indexes(Key, C, P, A),
+        assertion((integer(P), integer(A))),
+        % Inject collisions in both indexes, independent of the hash algorithm.
+        assertz(node_lifetime:actor_owner_row(P, A, actor(other), C)),
+        Other = ctx(node_port(-1), anonymous(b), l, false, ws),
+        assertz(node_lifetime:actor_owner_row(P, A, Key, Other)),
+        assertion(\+ node_lifetime:actor_owner(Key, C)),
+        node_lifetime:insert_actor_owner(Key, C, _),
+        findall(K, node_lifetime:actor_owner(K, C), Keys),
+        assertion(Keys == [actor(other), Key]),
+        node_lifetime:remove_actor_owners(Key, C),
+        assertion(\+ node_lifetime:actor_owner(Key, C)),
+        assertion(node_lifetime:actor_owner_row(P, A, actor(other), C)),
+        assertion(node_lifetime:actor_owner_row(P, A, Key, Other))
+    )).
+
+test(colliding_account_cannot_authorize_remote_exit,
+     [throws(error(permission_error(exit, actor, _), _))]) :-
+    Pid = 1234567890@'https://other.example',
+    principal("alice", Principal),
+    with_owner_context(Principal, ws, local,
+        ( current_owner_context(C),
+          C = ctx(Scope, _, Lineage, false, Carrier),
+          node_lifetime:actor_key(Pid, Key),
+          node_lifetime:owner_indexes(Key, C, P, A),
+          Foreign = ctx(Scope, "bob", Lineage, false, Carrier),
+          setup_call_cleanup(
+              assertz(node_lifetime:actor_owner_row(P, A, Key, Foreign), Ref),
+              node_lifetime:check_exit(Pid),
+              erase(Ref)) )).
+
+test(owner_partial_lineage_cleanup_preserves_scope_and_privilege) :-
+    snapshot((
+        forall(member(N-S-L-Admin, [1-1-a-false, 2-1-b-false, 3-2-a-false,
+                                    4-1-a-true, 5-1-a-false]),
+               node_lifetime:insert_actor_owner(remote(N),
+                   ctx(test_scope(S), delegated(peer, principal), L, Admin, queue(N)), _)),
+        assertion(\+ node_lifetime:actor_owner(remote(1),
+            ctx(test_scope(1), delegated(peer, principal), a, false, queue(2)))),
+        node_lifetime:remove_actor_owners(_, ctx(test_scope(1), _, a, false, _)),
+        findall(N, node_lifetime:actor_owner(remote(N),
+            ctx(test_scope(_), delegated(peer, _), _, _, queue(N))), Ns),
+        assertion(Ns == [2,3,4])
+    )).
+
+test(owner_churn_uses_only_flat_index_arguments) :-
+    snapshot((
+        forall(between(1, 64, I),
+               node_lifetime:insert_actor_owner(owner_test(I),
+                   ctx(node_port(-7), anonymous(I), line(I), false, ws), _)),
+        forall(between(1, 64, I),
+               ( C = ctx(node_port(-7), anonymous(I), _, false, _),
+                 assertion(node_lifetime:actor_owner(owner_test(I), _)),
+                 findall(K, node_lifetime:actor_owner(K, C), Ks),
+                 assertion(Ks == [owner_test(I)]) )),
+        (   predicate_property(node_lifetime:actor_owner_row(_,_,_,_), indexed(Indexes))
+        ->  forall(member(Index, Indexes),
+                   ( assertion(Index.position == []),
+                     forall(member(Arg, Index.arguments), assertion(memberchk(Arg, [1,2]))) ))
+        ;   true
+        ),
+        forall(between(1, 64, I), node_lifetime:remove_actor_owners(owner_test(I), _)),
+        assertion(\+ node_lifetime:actor_owner(owner_test(_), _))
+    )).
 
 test(send_and_monitor_remain_open) :-
     self(Self),
@@ -222,6 +290,131 @@ test(anonymous_connections_have_independent_accounts) :-
     with_owner_context(anonymous, a, local, current_owner_context(A)),
     with_owner_context(anonymous, b, local, current_owner_context(B)),
     A = ctx(_, IdA, _, _, _), B = ctx(_, IdB, _, _, _), assertion(IdA \== IdB).
+
+% Synthetic epochs avoid sleeps and let the admission check run between
+% sweeps. Use the same mutex as the watcher throughout each fixture.
+with_account_fixture(Goal) :-
+    with_mutex(node_subtree,
+        setup_call_cleanup(
+            findall(T, node_lifetime:last_account_sweep(T), Previous),
+            call(Goal),
+            ( node_lifetime:remove_actor_owners(sweep_test, _),
+              retractall(node_lifetime:cpu_account_row(_, sweep_test, _, _, _)),
+              retractall(node_lifetime:principal_lineage(sweep_test, _, _)),
+              retractall(node_lifetime:last_account_sweep(_)),
+              forall(member(T, Previous), assertz(node_lifetime:last_account_sweep(T))) ))).
+
+test(cpu_index_collision_preserves_exact_owner_and_scope) :-
+    with_account_fixture((
+        Id = anonymous(target),
+        node_lifetime:cpu_account_key(sweep_test, Id, Key),
+        assertion(integer(Key)),
+        % Force the same bucket without depending on SWI's hash algorithm.
+        setup_call_cleanup(
+            assertz(node_lifetime:cpu_account_row(Key, other_scope, Id, 10, 70), Ref),
+            ( assertz(node_lifetime:cpu_account_row(Key, sweep_test, anonymous(other), 10, 90)),
+              assertion(\+ node_lifetime:cpu_account(sweep_test, Id, _, _)),
+              node_lifetime:insert_cpu_account(sweep_test, Id, 10, 2),
+              node_lifetime:charge_cpu_account(sweep_test, Id, 15, 60, 3),
+              assertion(node_lifetime:cpu_account(sweep_test, Id, 10, 5)),
+              node_lifetime:remove_account(sweep_test, Id),
+              assertion(\+ node_lifetime:cpu_account(sweep_test, Id, _, _)),
+              assertion(node_lifetime:cpu_account_row(Key, sweep_test, anonymous(other), 10, 90)),
+              assertion(node_lifetime:cpu_account_row(Key, other_scope, Id, 10, 70)) ),
+            erase(Ref))
+    )).
+
+test(indexed_cpu_debt_accumulates_and_rolls_over_once) :-
+    with_account_fixture((
+        Id = delegated(peer_a, token),
+        Other = delegated(peer_b, token),
+        node_lifetime:charge_cpu_account(sweep_test, Id, 10, 60, 2),
+        node_lifetime:charge_cpu_account(sweep_test, Other, 10, 60, 9),
+        node_lifetime:charge_cpu_account(sweep_test, Id, 69, 60, 4),
+        assertion(node_lifetime:cpu_account(sweep_test, Id, 10, 6)),
+        node_lifetime:charge_cpu_account(sweep_test, Id, 70, 60, 1),
+        findall(Peer-Start-Used,
+                node_lifetime:cpu_account(sweep_test, delegated(Peer, token), Start, Used),
+                Rows),
+        msort(Rows, Sorted),
+        assertion(Sorted == [peer_a-70-1,peer_b-10-9])
+    )).
+
+test(indexed_cpu_account_reentry_cannot_reset_exhausted_debt) :-
+    with_account_fixture((
+        get_time(Now),
+        Id = anonymous(spent),
+        node_lifetime:insert_cpu_account(sweep_test, Id, Now, 99999),
+        node_lifetime:ensure_cpu_account(sweep_test, anonymous(fresh)),
+        node_lifetime:ensure_cpu_account(sweep_test, Id),
+        assertion(node_lifetime:cpu_exhausted(sweep_test, Id, true)),
+        assertion(node_lifetime:cpu_exhausted(sweep_test, anonymous(fresh), false)),
+        findall(Debt, node_lifetime:cpu_account(sweep_test, Id, _, Debt), Debts),
+        assertion(Debts == [99999])
+    )).
+
+test(account_sweep_coalesces_and_forced_prune_bypasses_gate) :-
+    with_account_fixture((
+        node_lifetime:prune_accounts,
+        node_lifetime:last_account_sweep(Now),
+        node_lifetime:insert_cpu_account(sweep_test, stale, 0, 7),
+        assertz(node_lifetime:principal_lineage(sweep_test, account(stale), old)),
+        Soon is Now + 0.5,
+        node_lifetime:sweep_accounts_if_due(Soon),
+        assertion(node_lifetime:cpu_account(sweep_test, stale, 0, 7)),
+        node_lifetime:prune_accounts,
+        assertion(\+ node_lifetime:cpu_account(sweep_test, stale, _, _)),
+        assertion(\+ node_lifetime:principal_lineage(sweep_test, account(stale), _))
+    )).
+
+test(account_reuse_checks_expiry_and_keeps_unexpired_debt) :-
+    with_account_fixture((
+        node_lifetime:prune_accounts,
+        node_lifetime:last_account_sweep(Now),
+        node_lifetime:insert_cpu_account(sweep_test, returning, 0, 7),
+        node_lifetime:insert_cpu_account(sweep_test, charged, Now, 99999),
+        node_lifetime:ensure_cpu_account(sweep_test, returning),
+        node_lifetime:ensure_cpu_account(sweep_test, charged),
+        findall(D, node_lifetime:cpu_account(sweep_test, returning, _, D), Debts),
+        assertion(Debts == [0]),
+        assertion(node_lifetime:cpu_account(sweep_test, charged, Now, 99999)),
+        catch(node_lifetime:check_actor_capacity(ctx(sweep_test,charged,l,false,http_call)),
+              Error, true),
+        assertion(Error = error(resource_error(cpu), _)),
+        assertion(nonvar(Error))
+    )).
+
+test(account_sweep_uses_each_nodes_window) :-
+    with_account_fixture((
+        get_time(Now), Start is Now - 10,
+        setup_call_cleanup(
+            ( asserta(node_runtime_state:node_runtime(-1, _{principal_cpu_window:5}), Short),
+              asserta(node_runtime_state:node_runtime(-2, _{principal_cpu_window:20}), Long),
+              node_lifetime:insert_cpu_account(node_port(-1), shared_id, Start, 17),
+              node_lifetime:insert_cpu_account(node_port(-2), shared_id, Start, 17) ),
+            ( node_lifetime:sweep_accounts(Now),
+              assertion(\+ node_lifetime:cpu_account(node_port(-1), shared_id, _, _)),
+              assertion(node_lifetime:cpu_account(node_port(-2), shared_id, Start, 17)) ),
+            ( erase(Short), erase(Long),
+              retractall(node_lifetime:cpu_account_row(_, node_port(-1), shared_id, _, _)),
+              retractall(node_lifetime:cpu_account_row(_, node_port(-2), shared_id, _, _)) ))
+    )).
+
+test(account_sweep_preserves_active_owner_until_retirement) :-
+    with_account_fixture((
+        node_lifetime:prune_accounts,
+        node_lifetime:last_account_sweep(Now),
+        node_lifetime:insert_actor_owner(sweep_test, ctx(sweep_test, busy, l, false, ws), _),
+        node_lifetime:insert_cpu_account(sweep_test, busy, 0, 12),
+        node_lifetime:ensure_cpu_account(sweep_test, busy),
+        Due is Now + 1,
+        node_lifetime:sweep_accounts_if_due(Due),
+        assertion(node_lifetime:cpu_account(sweep_test, busy, 0, 12)),
+        node_lifetime:remove_actor_owners(sweep_test, _),
+        Next is Due + 1,
+        node_lifetime:sweep_accounts_if_due(Next),
+        assertion(\+ node_lifetime:cpu_account(sweep_test, busy, _, _))
+    )).
 
 test(cpu_watcher_and_tree_metadata_retire) :-
     owned_spawn("watcher-retirement", q, receive({stop -> true}), Pid),

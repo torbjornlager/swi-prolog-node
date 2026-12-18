@@ -29,12 +29,14 @@ Architecture per connection:
 :- op(200, xfx, @).
 
 :- use_module(library(http/websocket)).
+:- use_module(library(socket), [tcp_setopt/2]).
 :- use_module(library(http/http_dispatch)).
 :- use_module(library(http/http_json)).
 :- use_module(library(apply)).
 :- use_module(library(option)).
 :- use_module(node_lifetime, []).
 :- use_module(node_session_events, []).
+:- use_module(node_worker_stacks, [relay_get_message/2]).
 :- use_module(library(crypto)).
 
 :- use_module(actor_api, [
@@ -130,7 +132,7 @@ Architecture per connection:
     sandbox_check_goal_in_module/3,
     sandbox_check_source_options/3,
     sandbox_prepare_source_options/4,
-    sandbox_check_goal_with_options/4
+    sandbox_prepare_ws_spawn/5
 ]).
 :- use_module(dollar_expansion, [
     expand_dollar_vars/3,
@@ -272,8 +274,9 @@ ws_handler_open(Request, NodePort) :-
     (   var(Error)
     ->  request_client_meta(Request, Principal, ClientMeta),
         peer_answer_terms(Request, AnswerTerms),
+        option(input(Input), Request, none),
         http_upgrade_to_websocket(
-            ws_main(NodePort, Principal, ClientMeta, AnswerTerms),
+            ws_main(NodePort, Principal, ClientMeta, AnswerTerms, Input),
             [subprotocols(['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],
             Request
         )
@@ -426,13 +429,22 @@ peer_answer_terms(Request, true) :-
     !.
 peer_answer_terms(_, false).
 
-%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +WebSocket) is det.
+%!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +Input, +WebSocket) is det.
 %
 %   Per-connection main: create queue, start relay, run reader loop.
-ws_main(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket) :-
+ws_main(NodePort, Principal, ClientMeta, AnswerTerms, Input, WebSocket) :-
+    % Only the successful upgrade callback changes the underlying socket.
+    % Non-TCP or wrapped streams may not expose socket options.
+    enable_ws_nodelay(Input),
     with_node_port_context(NodePort,
         node_lifetime:with_websocket_lease(WebSocket,
             node_ws:ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket))).
+
+enable_ws_nodelay(Input) :-
+    (   Input == none
+    ->  true
+    ;   ignore(catch(tcp_setopt(Input, nodelay), error(_, _), fail))
+    ).
 
 ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket) :-
     with_node_port_context(
@@ -486,7 +498,7 @@ ws_relay_loop(NodePort, WebSocket, Queue, Principal) :-
 
 ws_relay_loop_1(NodePort, WebSocket, Queue, Principal) :-
     catch(
-        thread_get_message(Queue, Message),
+        relay_get_message(Queue, Message),
         _,
         (Message = '$ws_close')
     ),
@@ -1035,10 +1047,8 @@ ws_action_spawn(Dict, Queue, Principal) :-
     % A bare WebSocket spawn runs in a private actor module.  Import the
     % node's own shared database as its start-goal module: advertised actor
     % predicates must not accidentally resolve through node_ws or user.
-    sandbox_prepare_source_options(EffectiveProfile, GoalModule,
-                                   UserOptions, PreparedOptions),
-    sandbox_check_goal_with_options(EffectiveProfile, GoalModule,
-                                    PlainGoal, PreparedOptions),
+    sandbox_prepare_ws_spawn(EffectiveProfile, GoalModule, PlainGoal,
+                             UserOptions, PreparedOptions),
     reserve_ws_actor_capacity(Principal, Reservation),
     catch(
         (
@@ -1350,6 +1360,9 @@ ws_spawn_io_target(_Dict, Queue, _Principal, Queue).
 %
 %   Tear down all state for a closed WebSocket connection.
 ws_cleanup(Queue, RelayThread, ConnectionMeta) :-
+    % Fence the outgoing FIFO before killing owned actors. Their down(kill)
+    % notifications must never race the close handshake on this socket.
+    catch(thread_send_message(Queue, '$ws_close'), _, true),
     node_session_events:disconnect(Queue),
     node_execution_context:close_client_connection(Queue),
     close_browser_io(Queue),
@@ -1358,7 +1371,6 @@ ws_cleanup(Queue, RelayThread, ConnectionMeta) :-
         (node_lifetime:connection_owns(Queue, Pid) -> ws_kill_actor(Pid); true)
     ),
     forget_io_endpoints_for_target(Queue),
-    catch(thread_send_message(Queue, '$ws_close'), _, true),
     (   ws_process_halting
     ->  true
     ;   catch(thread_join(RelayThread, _), _, true)

@@ -1,8 +1,8 @@
-:- module(node_worker_stacks, []).
+:- module(node_worker_stacks, [relay_get_message/2]).
 
-/** <module> Release oversized HTTP worker stacks between requests
+/** <module> Release oversized stacks on idle HTTP workers and WebSocket relays
 
-A worker arms its own one-shot alarm on completion. The next request
+An HTTP worker arms its own one-shot alarm on completion. The next request
 cancels it, so bursts can reuse the allocation. Never signal other
 threads or change the server's queue and idle timeout handling.
 */
@@ -20,6 +20,8 @@ node_worker :-
     thread_self(Self),
     http_current_worker(Port, Self),
     http_current_server(node:http_dispatch, Port).
+
+trim_delay(0.25).
 
 oversized :-
     statistics(local, Local),
@@ -41,7 +43,8 @@ cancel_trim :-
 schedule_trim :-
     cancel_trim,
     (   oversized, node_worker
-    ->  alarm(0.25, trim_if_idle, Alarm, [remove(true)]),
+    ->  trim_delay(Delay),
+        alarm(Delay, trim_if_idle, Alarm, [remove(true)]),
         asserta(pending_trim(Alarm))
     ;   true
     ).
@@ -50,4 +53,20 @@ trim_if_idle :-
     (   retract(pending_trim(_)), node_worker, oversized
     ->  trim_stacks
     ;   true
+    ).
+
+%!  relay_get_message(+Queue, -Message) is det.
+%
+%   Only oversized relays need a timed wait. Receiving a message (including
+%   the close sentinel) ends the wait, so a burst reuses the allocation.
+%   After one quiet interval, trim in the relay itself and block normally.
+relay_get_message(Queue, Message) :-
+    (   oversized
+    ->  trim_delay(Delay),
+        (   thread_get_message(Queue, Message, [timeout(Delay)])
+        ->  true
+        ;   ( oversized -> trim_stacks ; true ),
+            thread_get_message(Queue, Message)
+        )
+    ;   thread_get_message(Queue, Message)
     ).

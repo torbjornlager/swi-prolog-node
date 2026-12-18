@@ -70,8 +70,8 @@ Per-actor private modules and controlled source loading.
 |---|---|
 | [isolation.pl](isolation.pl) | Per-actor temporary module isolation; `src_text/1`, `src_list/1`, `src_uri/1`, `src_predicates/1`. |
 | [source_utils.pl](source_utils.pl) | Source-text and URI helpers shared by the isolation paths. |
-| [actor_io_support.pl](actor_io_support.pl) | Actor I/O prelude support. |
-| [actor_io_template.pl](actor_io_template.pl) | Precompiled immutable actor I/O implementation imported by trusted native actors. |
+| [actor_io_support.pl](actor_io_support.pl) | Actor I/O prelude support and the static public `$parent/1` guard. |
+| [actor_io_template.pl](actor_io_template.pl) | Precompiled actor I/O wrappers. Public actors and sandbox validation import only the listed I/O predicates. The actor PID selects the I/O channel and private listing at call time. |
 | [format_guard.pl](format_guard.pl) | Rejects format strings and write options that run goals (`~@`, `portray_goal/1`); used by the actor I/O wrappers and the node sandbox. |
 | [worker_cleanup.pl](worker_cleanup.pl) | Race-free monitored-worker teardown and mailbox cleanup. |
 
@@ -185,7 +185,7 @@ hooks. The composition spine and node-layer glue also live here.
 | [node_admin.pl](node_admin.pl) | Admin HTTP API. |
 | [node_startup_options.pl](node_startup_options.pl) | Node startup-option parsing. |
 | [node_runtime_state.pl](node_runtime_state.pl) | Per-node runtime state. |
-| [node_worker_stacks.pl](node_worker_stacks.pl) | Trim idle HTTP workers after 250 ms when combined stack capacity reaches 1.5 MiB and usage is below 25%. |
+| [node_worker_stacks.pl](node_worker_stacks.pl) | Trim idle HTTP workers and WebSocket relays after 250 ms when combined stack capacity reaches 1.5 MiB and usage is below 25%. |
 | [node_version.pl](node_version.pl) | Node build/version information. |
 
 **Data & compatibility**
