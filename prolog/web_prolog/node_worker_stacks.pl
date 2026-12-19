@@ -11,6 +11,8 @@ threads or change the server's queue and idle timeout handling.
 :- use_module(library(http/thread_httpd), [http_current_server/2, http_current_worker/2]).
 :- use_module(library(time), [alarm/4, remove_alarm/1]).
 
+:- use_module(worker_stack_policy, [oversized/0]).
+
 :- thread_local pending_trim/1.
 
 :- listen(http(request_start(_, _)), cancel_trim).
@@ -22,17 +24,6 @@ node_worker :-
     http_current_server(node:http_dispatch, Port).
 
 trim_delay(0.25).
-
-oversized :-
-    statistics(local, Local),
-    statistics(global, Global),
-    statistics(trail, Trail),
-    Capacity is Local + Global + Trail,
-    Capacity >= 1572864,                 % 1.5 MiB
-    statistics(localused, LU),
-    statistics(globalused, GU),
-    statistics(trailused, TU),
-    4 * (LU + GU + TU) < Capacity.
 
 cancel_trim :-
     (   retract(pending_trim(Alarm))

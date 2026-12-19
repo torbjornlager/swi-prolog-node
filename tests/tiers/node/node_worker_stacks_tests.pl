@@ -3,6 +3,7 @@
 :- use_module('../../../prolog/web_prolog/node.pl', [node/2]).
 :- use_module('../../../prolog/web_prolog/node_worker_stacks.pl', [relay_get_message/2]).
 :- use_module(library(plunit)).
+:- use_module(library(prolog_wrap)).
 :- use_module(library(http/http_dispatch)).
 :- use_module(library(http/http_open)).
 :- use_module(library(http/thread_httpd)).
@@ -52,7 +53,34 @@ relay_burst(Queue, Parent) :-
     statistics(local, After),
     thread_send_message(Parent, received(Queue, First, Second, During, After)).
 
+% Simulate two inbound frames on a dedicated reader. Grow the stack
+% during the first receive and measure before the second one begins.
+reader_frame(Frame) :-
+    (   nb_current(reader_stack_before, Before)
+    ->  statistics(local, After),
+        Before > 1572864, After < 1572864,
+        Frame = frame{opcode:close}
+    ;   deep(50000),
+        statistics(local, Large),
+        nb_setval(reader_stack_before, Large),
+        Frame = frame{opcode:binary}
+    ).
+
 :- begin_tests(node_worker_stacks).
+
+test(reader_trims_between_frames_and_accepts_close) :-
+    setup_call_cleanup(
+        wrap_predicate(websocket:ws_receive(Socket, Frame, _), reader_check, Wrapped,
+            ( Socket == stack_test_reader
+            -> test_node_worker_stacks:reader_frame(Frame)
+            ;  Wrapped
+            )),
+        ( thread_create(distribution:remote_ws_read_loop(unused, stack_test_reader, unused), T, []),
+          thread_join(T, Status),
+          assertion(Status == true)
+        ),
+        unwrap_predicate(websocket:ws_receive(_,_,_), reader_check)).
+
 
 test(oversized_relay_trims_on_idle_and_accepts_close) :-
     thread_self(Parent),

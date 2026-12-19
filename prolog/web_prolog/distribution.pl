@@ -57,6 +57,7 @@ Own hooks (multifile, implemented by the node layer in Phase 6):
     registered_self_node_url/1
 ]).
 :- use_module(node_controller, []).
+:- use_module(worker_stack_policy, [trim_reader_stack/0]).
 :- use_module(remote_protocol, [
     protocol_version/1,
     term_to_wire_atom/2,
@@ -1054,6 +1055,7 @@ remote_ws_reader(NodeURL, Socket, SpawnQueue) :-
     remote_ws_connection_closed(NodeURL).
 
 remote_ws_read_loop(NodeURL, Socket, SpawnQueue) :-
+    trim_reader_stack,
     ws_receive(Socket, Frame, []),
     (   Frame.opcode == close
     ->  true
