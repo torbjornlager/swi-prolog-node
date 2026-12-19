@@ -159,9 +159,10 @@ canonical 3-arity term:
 
     down(Pid, Ref, Reason)
 
-where `Ref` is the monitor's reference (or `Pid` itself when
-`monitor(true)` was used at spawn time, per the convention in
-manual.html:210), `Pid` is the canonical pid that died, and
+Here `Pid` identifies the actor that died. Native `spawn/3` offers
+[two monitor options](WEB_PROLOG_BUILTINS.md#choosing-a-monitor-for-native-spawn3).
+With `monitor(true)`, the PID also serves as the reference. With
+`monitor(Ref)`, the caller receives a separate reference at spawn time.
 `Reason` is a Prolog term describing the exit reason. The standard reasons
 are `true` (normal success), `false` (goal failure), `exception(Error)`
 (uncaught exception), and `no_process` (the pid was already gone when monitored);
@@ -1355,7 +1356,7 @@ Each process manages its own pool. After expiry, a stale address can reach
 a replacement actor and an old queued `down/3` can match a reused reference.
 Match both PID and reference where possible. PID knowledge is never authorization.
 
-Legacy `monitor(true)` uses the PID itself as the reference. Caller-supplied
+The `monitor(true)` option uses the PID itself as the reference. Caller-supplied
 internal references retain their existing semantics. Request IDs, general
 `make_ref/1`, promises and namespaces keep their existing lifetimes.
 

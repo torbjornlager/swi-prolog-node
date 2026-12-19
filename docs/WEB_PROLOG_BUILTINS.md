@@ -210,17 +210,7 @@ Options must be unary terms in a proper list. Unknown names, wrong arities,
 and misplaced wrapper options (including plain `spawn/3`'s unsupported
 `name/1`) raise `error(domain_error(spawn_option,Option),_)`. Invalid values
 raise type, domain, or instantiation errors with `actors:spawn/3` in the
-context. `link/1` requires a boolean. Native `monitor(false)` disables monitoring.
-With `monitor(true)`, termination yields `down(Pid, Pid, Reason)` as before.
-Use a fresh variable in `monitor(Ref)` to install a monitor at spawn time
-and receive a distinct ten-digit integer. The first monitor option wins.
-
-```prolog
-?- spawn(true, Pid, [monitor(Ref)]),
-   receive({down(Pid, Ref, Reason) -> true}).
-```
-
-`node/1` takes an atom or
+context. `link/1` requires a boolean. `node/1` takes an atom or
 string. Isolation declares `src_text/1`, `src_list/1`, `src_uri/1`, and
 `src_predicates/1` through a lower-layer validation hook: text retains the
 native atom/string/codes/chars convention, source lists must be proper
@@ -228,6 +218,47 @@ lists, source URIs atoms/strings, and predicate indicators atom names with
 nonnegative integer arities. Shape validation does not replace source-access,
 sandbox, or ownership policies. The stand-alone actor core does not accept
 source options unless an isolation provider has declared them.
+
+#### Choosing a monitor for native spawn/3
+
+Both `monitor(true)` and `monitor(Ref)` install the monitor as part of
+`spawn/3`, even when the actor finishes immediately. Both work for local
+and remote actors. Omitting the option or using `monitor(false)` disables
+spawn-time monitoring. If the option occurs more than once, the first wins.
+
+**Use `monitor(true)` when the PID is all you need.** A parallel
+combinator such as `myparallel/1` can keep one list of worker PIDs.
+Each PID identifies both the worker and its monitor. For example, a
+worker that fails sends the following notification through the runtime.
+
+```prolog
+?- spawn(fail, Pid, [monitor(true)]),
+   receive({down(Pid, Pid, Reason) -> true}).
+% Reason = false
+```
+
+To cancel a remaining worker, the parent can use the same PID in
+`demonitor(Pid, [flush])` and `exit(Pid, kill)`.
+
+**Use `monitor(Ref)` when you need to distinguish monitors on the same
+actor.** Pass a fresh variable. Native `spawn/3` binds it to a distinct
+ten-digit integer. Here the parent installs a second monitor with
+`monitor/2`, cancels just the first and waits for the second notification.
+
+```prolog
+?- spawn(receive({stop -> true}), Pid, [monitor(First)]),
+   monitor(Pid, Second),
+   demonitor(First, [flush]),
+   Pid ! stop,
+   receive({down(Pid, Second, Reason) -> true}).
+% Reason = true
+```
+
+The actor waits for `stop` so both monitors are in place before it exits.
+Keep the PID for sending messages and each reference for cancelling or
+matching its own monitor.
+
+#### Browser spawn options
 
 Both SWI-WASM runtimes now validate plain `spawn/3` options before source
 collection, pid reservation, worker startup, remote dispatch, or monitor setup.
