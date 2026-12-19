@@ -1,6 +1,7 @@
 % Run in a fresh process. Expiry tests advance the entire process queue.
 :- use_module('../../prolog/web_prolog/node.pl', []).
 :- use_module(library(plunit)).
+:- use_module(library(http/json), [atom_json_dict/3]).
 :- use_module(library(prolog_wrap)).
 :- begin_tests(pid_quarantine).
 
@@ -107,5 +108,25 @@ test(late_down_cannot_match_new_monitor) :-
         ( assertion(Old\==New), actors:demonitor(Old,[flush]),
           assertion(actors:monitor(Me,Me,New)) ),
         actors:demonitor(New,[flush])).
+
+
+test(wire_string_matches_atom) :-
+    Term = payload('å 🚀', 'quoted '' value', X, [X,42], 100000000000000000000),
+    remote_protocol:term_to_wire_atom(Term, Atom),
+    remote_protocol:term_to_wire_string(Term, Text),
+    assertion(string(Text)), assertion(atom_string(Atom,Text)),
+    node_ws:ws_read_term(message,Text,Decoded),
+    assertion(Decoded =@= Term).
+
+test(wire_string_rejects_cycles, [throws(error(type_error(transportable_term,_),_))]) :-
+    X = cycle(X), remote_protocol:term_to_wire_string(X,_).
+
+test(json_frame_preserves_wire_text) :-
+    remote_protocol:term_to_wire_string(ping('å', 42),Text),
+    atom_json_dict(Frame, json{message:Text}, [as(string)]),
+    assertion(string(Frame)), atom_json_dict(Frame,Dict,[]),
+    node_ws:ws_wire_field(Dict,message,Wire),
+    assertion(Wire==Text),
+    node_ws:ws_read_term(message,Wire,ping('å',42)).
 
 :- end_tests(pid_quarantine).

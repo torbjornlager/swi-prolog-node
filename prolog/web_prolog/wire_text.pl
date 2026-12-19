@@ -1,5 +1,6 @@
 :- module(wire_text, [
     check_portable_wire_term/1,
+    wire_term_string/2,      % @Term, -String
     term_to_wire_text/2,        % @Term, -Atom
     terms_to_wire_texts/2,      % @Terms, -Atoms
     wire_text_to_term/2,        % +Text, -Term
@@ -48,6 +49,13 @@ terms_to_wire_texts(Terms, Atoms) :-
     wire_variable_names(Vars, 1, Names),
     maplist(write_wire_text(Names), Terms, Atoms).
 
+% Short-lived transport payloads need no entry in the atom table.
+wire_term_string(Term, String) :-
+    check_portable_wire_term(Term),
+    term_variables(Term, Vars),
+    wire_variable_names(Vars, 1, Names),
+    write_wire_output(Names, Term, string(String)).
+
 % These host values either change meaning on a peer or cannot be parsed.
 % Callers enforce their own cycle policy; never descend into a rational tree.
 check_portable_wire_term(Term) :-
@@ -66,7 +74,10 @@ ambiguous_wire_subterm(Sub) :-
     ).
 
 write_wire_text(Names, Term, Atom) :-
-    with_output_to(atom(Atom),
+    write_wire_output(Names, Term, atom(Atom)).
+
+write_wire_output(Names, Term, Output) :-
+    with_output_to(Output,
                    write_term(Term, [ quoted(true),
                                       ignore_ops(true),
                                       portray(false),

@@ -2,6 +2,7 @@
     protocol_version/1,
     transportable_term/1,
     term_to_wire_atom/2,
+    term_to_wire_string/2,
     goal_template_to_wire_atoms/4,
     ws_json_down_reason/2,
     ws_json_is_io_output/1,
@@ -45,13 +46,20 @@ protocol_version(1).
 %
 %   Serialize a term preserving variable sharing and quoting.
 term_to_wire_atom(Term, Atom) :-
+    require_transportable(Term, term_to_wire_atom/2),
+    term_to_wire_text(Term, Atom).
+
+term_to_wire_string(Term, String) :-
+    require_transportable(Term, term_to_wire_string/2),
+    wire_text:wire_term_string(Term, String).
+
+require_transportable(Term, PI) :-
     (   transportable_term(Term)
     ->  true
     ;   throw(error(type_error(transportable_term, Term),
-                    context(remote_protocol:term_to_wire_atom/2,
+                    context(remote_protocol:PI,
                             'term is outside the portable wire-term subset')))
-    ),
-    term_to_wire_text(Term, Atom).
+    ).
 
 
 %!  goal_template_to_wire_atoms(+Goal, +Template, -GoalAtom, -TemplateAtom) is det.

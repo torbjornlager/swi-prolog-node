@@ -577,7 +577,7 @@ ws_relay_message(WebSocket, Queue, down(Pid, Ref, Reason)) :- !,
     ws_relay_message(WebSocket, down(Pid, Ref, Reason)).
 
 ws_relay_message(WebSocket, _, '$session_event'(Frame)) :-
-    !, atom_json_dict(Text, Frame, []), ws_send(WebSocket, text(Text)).
+    !, atom_json_dict(Text, Frame, [as(string)]), ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, _Queue, '$toplevel_reply'(Ref, Answer)) :-
     !,
     answer_to_json(Answer, JSON0),
@@ -585,14 +585,14 @@ ws_relay_message(WebSocket, _Queue, '$toplevel_reply'(Ref, Answer)) :-
     put_dict(toplevel_correlation, JSON0, RefText, JSON1),
     (answer_term_text(Answer, TermText) -> put_dict(term, JSON1, TermText, JSON)
     ; JSON = JSON1),
-    atom_json_dict(Text, JSON, []), ws_send(WebSocket, text(Text)).
+    atom_json_dict(Text, JSON, [as(string)]), ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, Queue, Message) :-
     ws_answer_terms(Queue),
     answer_term_text(Message, TermText),
     !,
     answer_to_json(Message, JSON0),
     put_dict(term, JSON0, TermText, JSON),
-    atom_json_dict(Text, JSON, []),
+    atom_json_dict(Text, JSON, [as(string)]),
     ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, _Queue, Message) :-
     ws_relay_message(WebSocket, Message).
@@ -604,16 +604,16 @@ ws_forget_prompt(Queue, Pid) :-
 ws_relay_message(WebSocket, spawn_reply(RequestId, Message)) :- !,
     answer_to_json(Message, JSON0),
     put_dict(request_id, JSON0, RequestId, JSON),
-    atom_json_dict(Text, JSON, []), ws_send(WebSocket, text(Text)).
+    atom_json_dict(Text, JSON, [as(string)]), ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, '$input_prompt'(Pid, correlated(Ref), Prompt)) :- !,
     answer_to_json(prompt(Pid, Prompt), JSON0),
     term_to_wire_text(Ref, RefAtom),
     atom_string(RefAtom, RefText),
     put_dict(prompt_ref, JSON0, RefText, JSON),
-    atom_json_dict(Text, JSON, []), ws_send(WebSocket, text(Text)).
+    atom_json_dict(Text, JSON, [as(string)]), ws_send(WebSocket, text(Text)).
 ws_relay_message(WebSocket, Message) :-
     answer_to_json(Message, JSON),
-    atom_json_dict(Text, JSON, []),
+    atom_json_dict(Text, JSON, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 %  A browser-owned actor is a connection-scoped virtual recipient.  It is
@@ -627,7 +627,7 @@ ws_relay_message(WebSocket, browser_message(BrowserPid, Message)) :-
         type:"actor_message",
         target:BrowserPidText,
         message:MessageText
-    }, []),
+    }, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 ws_relay_message(WebSocket, transport_welcome(Version)) :-
@@ -641,18 +641,18 @@ ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms)) :-
         browser_pids:true,
         answer_terms:AnswerTerms,
         version:Version
-    }, []),
+    }, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 ws_relay_message(WebSocket, browser_io_request(Ref, Event)) :-
-    atom_json_dict(Text, json{type:io_request, request_id:Ref, event:Event}, []),
+    atom_json_dict(Text, json{type:io_request, request_id:Ref, event:Event}, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 % Private transport reply, never an actor event or a public output frame.
 ws_relay_message(WebSocket, io_reply(RequestId, Status)) :-
     atom_json_dict(Text, json{
         type:io_reply, request_id:RequestId, status:Status
-    }, []),
+    }, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 
@@ -1035,9 +1035,8 @@ ws_prompt_reply_ref(Dict, Ref) :-
 ws_action_spawn(Dict, Queue, Principal) :-
     require_ws_command_access(Principal, spawn),
     effective_profile_for_route(ws, EffectiveProfile),
-    ws_get_term_string(Dict, goal, GoalAtom0),
-    atom_string(GoalAtom, GoalAtom0),
-    ws_read_term(goal, GoalAtom, Goal0),
+    ws_wire_field(Dict, goal, GoalText),
+    ws_read_term(goal, GoalText, Goal0),
     ws_import_browser_pids(Queue, Goal0, Goal),
     rewrite_isotope_goal(Goal, RewrittenGoal),
     ws_shared_actor_goal(RewrittenGoal, GoalModule, PlainGoal, SpawnGoal),
@@ -1119,7 +1118,7 @@ ws_action_send(Dict, Queue, Principal) :-
     require_ws_command_access(Principal, send),
     ws_get_pid(Dict, Pid),
     ws_require_send_target(Queue, Principal, Pid),
-    ws_get_term_string(Dict, message, MsgString),
+    ws_wire_field(Dict, message, MsgString),
     ws_read_term(message, MsgString, RawMessage),
     ws_import_browser_pids(Queue, RawMessage, Message0),
     ws_rewrite_browser_sender(Dict, Queue, Message0, Message),
@@ -1269,8 +1268,8 @@ ws_parse_options_value(Options, Options) :-
     is_list(Options),
     !.
 ws_parse_options_value(Value, Options) :-
-    atom_string(Atom, Value),
-    ws_read_term(options, Atom, Options),
+    ws_wire_text(Value, Text),
+    ws_read_term(options, Text, Options),
     must_be(list, Options).
 
 %!  ws_build_toplevel_options(+Queue, +UserOptions, -SpawnOptions) is det.
@@ -1889,6 +1888,15 @@ ws_get_string_or(Dict, Key, Default, Value) :-
     ->  atom_string(Value, Value0)
     ;   Value = Default
     ).
+
+% JSON strings can go directly to the term reader. Keep the existing
+% conversion for legacy inputs and leave parsed user terms untouched.
+ws_wire_field(Dict, Key, Text) :-
+    get_dict(Key, Dict, Value),
+    ws_wire_text(Value, Text).
+
+ws_wire_text(Value, Text) :-
+    ( string(Value) -> Text = Value ; atom_string(Text, Value) ).
 
 ws_get_term_string(Dict, Key, Value) :-
     ws_get_string(Dict, Key, Value).

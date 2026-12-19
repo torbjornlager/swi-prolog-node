@@ -60,6 +60,7 @@ Own hooks (multifile, implemented by the node layer in Phase 6):
 :- use_module(remote_protocol, [
     protocol_version/1,
     term_to_wire_atom/2,
+    term_to_wire_string/2,
     ws_json_down_reason/2,
     ws_json_is_io_output/1,
     ws_json_to_actor_event/3
@@ -342,13 +343,13 @@ spawn_remote(Goal, RemotePid@NodeURL, Node0, Options) :-
     normalize_node_url(Node0, NodeURL),
     strip_module(Goal, GoalModule0, PlainGoal),
     normalize_goal_module(GoalModule0, PlainGoal, SourceModule),
-    term_to_wire_atom(PlainGoal, GoalAtom),
+    term_to_wire_string(PlainGoal, GoalText),
     remote_spawn_options(Options, SourceModule, RemoteOptions),
-    term_to_wire_atom(RemoteOptions, RemoteOptionsAtom),
+    term_to_wire_string(RemoteOptions, RemoteOptionsText),
     add_inherited_io_endpoint(json{
         command: spawn,
-        goal: GoalAtom,
-        options: RemoteOptionsAtom
+        goal: GoalText,
+        options: RemoteOptionsText
     }, SpawnCommand),
     % An explicit self URL still uses the normal receiving transport.
     setup_call_cleanup(
@@ -669,8 +670,8 @@ actors:hook_send(Id@Node, Message) :-
 % connection before sending a synchronous query; async sends remain compatible.
 remote_actor_send(Node, Pid, Message) :-
     outgoing_toplevel_message(Message, WireMessage),
-    term_to_wire_atom(WireMessage, MsgAtom),
-    Command = json{command:send, pid:Pid, message:MsgAtom},
+    term_to_wire_string(WireMessage, MsgText),
+    Command = json{command:send, pid:Pid, message:MsgText},
     (   correlated_toplevel_message(Message)
     ->  ws_mutex(Node, ws_send_lock, Mutex),
         with_mutex(Mutex,
@@ -802,10 +803,10 @@ spawn_remote_toplevel(RemotePid, NodeURL, SourceModule, Options) :-
     self(Self),
     option(target(Target), Options, Self),
     remote_toplevel_spawn_options(Options, SourceModule, RemoteOptions),
-    term_to_wire_atom(RemoteOptions, RemoteOptionsAtom),
+    term_to_wire_string(RemoteOptions, RemoteOptionsText),
     add_inherited_io_endpoint(json{
         command: toplevel_spawn,
-        options: RemoteOptionsAtom
+        options: RemoteOptionsText
     }, SpawnCommand),
     remote_request_spawn(NodeURL, SpawnCommand, RemotePid),
     check_remote_name_active,
@@ -853,7 +854,7 @@ remote_toplevel_local_option(io_target(_)).
 ws_send_json(Node, WebSocket, Dict0) :-
     (hook_command_context(Dict0, Dict) -> true; Dict = Dict0),
     (hook_peer_command(Node, Dict, JSONDict) -> true; JSONDict = Dict),
-    atom_json_dict(Text, JSONDict, []),
+    atom_json_dict(Text, JSONDict, [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 %!  remote_request_spawn(+NodeURL, +Command, -RemotePid) is det.
@@ -958,7 +959,7 @@ notify_existing_peer(Node, Dict) :-
     ws_mutex(Node, ws_send_lock, Mutex),
     with_mutex(Mutex,
         ( ws_connection(Node, Socket, _, _)
-        -> atom_json_dict(Text, Dict, []), ws_send(Socket, text(Text))
+        -> atom_json_dict(Text, Dict, [as(string)]), ws_send(Socket, text(Text))
         ;  true )).
 
 %!  register_remote_pid(+CompoundPid, +Target) is det.
