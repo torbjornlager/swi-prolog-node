@@ -298,6 +298,7 @@ LAYERS = {
     _WP + "integer_relations.pl": 0,
     _WP + "standard_library.pl": 0,
     _WP + "worker_cleanup.pl": 1,
+    _WP + "worker_stack_policy.pl": 1,
     # layer 2 — toplevels and behaviours
     _WP + "toplevel_actors.pl": 2,
     _WP + "dollar_expansion.pl": 2,
