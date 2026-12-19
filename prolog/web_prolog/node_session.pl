@@ -190,7 +190,9 @@ register_isotope_session(Pid, InitialLoadText0, Profile, OwnerId) :-
     message_queue_create(Queue),
     assertz(isotope_session(SessionPid, Queue)),
     assertz(isotope_loaded_text(SessionPid, InitialLoadText)),
-    assertz(isotope_session_owner(SessionPid, OwnerId)),
+    with_mutex(isotope_session_ownership,
+        ( retractall(isotope_session_ended(SessionPid, _, _)),
+          assertz(isotope_session_owner(SessionPid, OwnerId)) )),
     remember_isotope_session_profile(SessionPid, Profile).
 
 
@@ -803,8 +805,7 @@ pid_string(Pid, PidString) :-
 %
 %   Keep a bounded record of recently ended sessions so that their owner
 %   receives a distinct `session_lost` error rather than an authorization
-%   error.  Pids are never reused, so the record cannot be confused with a
-%   later session.
+%   error.  Registration clears older records for a recycled PID.
 remember_ended_session(SessionPid, OwnerId) :-
     get_time(Now),
     assertz(isotope_session_ended(SessionPid, OwnerId, Now)),

@@ -132,6 +132,8 @@ Side-effect-style (all solutions are run via forall/2; no clauses = no-op):
   - hook_pid_activated(+Pid): the child thread has registered its pid.
   - hook_spawn_failed(+Pid): a local spawn aborted before activation.
   - hook_stop(+Pid): an actor is going down (cleanup mirrors).
+  - hook_pid_finished(+LocalPid): release the numeric reservation after
+    retirement or failure before thread creation.
   - hook_pid_retired(+Pid): pid mappings have been removed; runs outside
     registry/monitor locks, before the at-exit callback returns.
   - hook_admit_spawn(+LiveCount, +Options): spawn-admission control; a
@@ -231,6 +233,7 @@ call actors/1 or whereis/2, but it must not use the actor primitives
     hook_spawn_failed/1,
     hook_stop/1,
     hook_pid_retired/1,
+    hook_pid_finished/1,
     hook_observing/0, hook_observe/1,
     hook_spawn_prepare/3,
     hook_spawn_commit/2,
@@ -530,7 +533,16 @@ spawn_local(Goal, Pid, Options) :-
     inherit_local_spawn_options(Options, EffectiveOptions0),
     prepare_spawn_options(Goal, EffectiveOptions0, EffectiveOptions),
     validate_spawn_options(EffectiveOptions, runtime),
-    make_pid(LocalPid),
+    Handoff = owner(parent),
+    setup_call_cleanup(
+        make_pid(LocalPid),
+        start_reserved_actor(LocalPid, Pid, Goal, EffectiveOptions, Handoff),
+        ( Handoff = owner(parent) -> finish_pid_reservation(LocalPid) ; true )).
+
+finish_pid_reservation(LocalPid) :-
+    forall(hook_pid_finished(LocalPid), true).
+
+start_reserved_actor(LocalPid, Pid, Goal, EffectiveOptions, Handoff) :-
     canonical_pid(LocalPid, Pid),
     attach_spawn_name(EffectiveOptions, Pid),
     %  Admission reserves a slot for LocalPid (under a mutex) and the
@@ -539,7 +551,7 @@ spawn_local(Goal, Pid, Options) :-
     %  count and overshoot a global cap.  See admit_local_spawn/2.
     setup_call_cleanup(
         admit_local_spawn(LocalPid, EffectiveOptions),
-        spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions),
+        spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions, Handoff),
         release_spawn_reservation(LocalPid)
     ).
 
@@ -631,7 +643,7 @@ address_node_atom(Address0, Address) :-
     ;   Address = Address0
     ).
 
-spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions) :-
+spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions, Handoff) :-
     self(Self),
     spawn_prepare_context(Self, EffectiveOptions, PreparedContext),
     install_preconfigured_monitor(Pid, EffectiveOptions),
@@ -645,8 +657,11 @@ spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions) :-
         (
             StopGoal0 = actors:stop_self(Self),
             (hook_stop_context(StopGoal0, StopGoal) -> true ; StopGoal=StopGoal0),
-            thread_create(StartGoal, _Thread,
-                          [at_exit(StopGoal)|ThreadOptions]),
+            % The child owns retirement even if its parent is interrupted
+            % while waiting for the initialization handshake.
+            sig_atomic((thread_create(StartGoal, _Thread,
+                                      [at_exit(StopGoal)|ThreadOptions]),
+                        nb_setarg(1, Handoff, child))),
             thread_get_message(initialized(Pid)),
             check_actor_start_error(Pid),
             forall(hook_spawn_commit(PreparedContext, Pid), true)
@@ -990,7 +1005,8 @@ stop(Pid, Parent) :-
                 ))
         ))),
     retractall(actor_public_namespace(Pid, _)),
-    forall(hook_pid_retired(GlobalPid), true).
+    forall(hook_pid_retired(GlobalPid), true),
+    finish_pid_reservation(Pid).
 
 
 %!  stop_events(+Pid, +GlobalPid) is det.

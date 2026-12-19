@@ -21,8 +21,7 @@ the demonstrator's actor.pl and toplevel_actor.pl and installed as
 implementations of the layer-0/layer-2 hooks.
 
 Loading this module changes pid representation to the demonstrator's:
-locally minted pids become integer ids with 128 cryptographically random bits
-(make_id/1), and canonicalization globalizes them to `Id@SelfNodeURL`
+locally minted pids become random ten-digit integers, and canonicalization globalizes them to `Id@SelfNodeURL`
 (pid_utils).  The main thread's pid is re-minted accordingly at load time.
 
 Own hooks (multifile, implemented by the node layer in Phase 6):
@@ -106,32 +105,61 @@ best_effort_fail(Goal) :-
                 *   PID MINTING (layer-0 hooks) *
                 *******************************/
 
-%!  make_id(-Id) is det.
-%
-%   Generate a cryptographically random, never-reused ten-digit actor id.
-%   A mutex makes the uniqueness check and reservation atomic.
-%   The runtime-wide trie reserves each id before the child thread
-%   asserts pid_thread/2. Keep reservations after failure and death.
-%
-%   crypto_n_random_bytes/2 is deliberately used instead of
-%   random_between/3.  SWI-Prolog initializes the latter's pseudo-random
-%   state separately in every thread, making the first child spawn from
-%   each actor disproportionately expensive.  The CSPRNG adds defence in depth without that per-actor initialization cost.
-:- dynamic issued_id_trie/1.
+% References and namespace IDs retain process-lifetime uniqueness.
+% Only PIDs are recyclable. One lock covers all numeric reservations,
+% including the interval before the child publishes pid_thread/2.
+:- dynamic issued_id_trie/1, reserved_pid/1, retired_pid/2.
 
-make_id(Id) :-
-    with_mutex('$make_id', (
-        (   issued_id_trie(Trie)
-        ->  true
-        ;   trie_new(Trie),
-            assertz(issued_id_trie(Trie))
-        ),
-        repeat,
-        random_actor_id(Id),
-        \+ actors:pid_thread(Id, _),
-        trie_insert(Trie, Id, true),  % fails on a previous reservation
-        !
-    )).
+make_id(Id) :- allocate_number(reference, Id).
+
+allocate_number(Kind, Id) :-
+    with_mutex('$make_id',
+        ( get_time(Now),
+          expire_pids(Now),
+          ( issued_id_trie(T) -> true
+          ; trie_new(T), assertz(issued_id_trie(T))
+          ),
+          repeat,
+          random_actor_id(Candidate),
+          reserve_number(Kind, T, Candidate),
+          !
+        )),
+    Id = Candidate.
+
+reserve_number(Kind, T, Id) :-
+    \+ reserved_pid(Id),
+    \+ actors:pid_thread(Id, _),
+    \+ retired_pid(Id, _),
+    \+ trie_lookup(T, Id, _),
+    ( Kind == pid -> assertz(reserved_pid(Id))
+    ; trie_insert(T, Id, true)
+    ).
+
+% FIFO in retirement order. The first unexpired entry ends the sweep.
+expire_pids(Now) :-
+    ( retired_pid(Id, Until)
+    -> ( Until =< Now
+       -> retractall(retired_pid(Id, _)), expire_pids(Now)
+       ; true )
+    ; true ).
+
+actors:hook_pid_finished(Id) :-
+    distribution:finish_pid(Id).
+
+finish_pid(Id) :-
+    with_mutex('$make_id',
+        ( get_time(Now),
+          expire_pids(Now),
+          ( retract(reserved_pid(Id))
+          -> Until is Now + 600, assertz(retired_pid(Id, Until))
+          ; true )
+        )).
+
+% Request correlation uses opaque random tokens, with state held only
+% while the request is pending, as for remote I/O.
+request_token(RequestId) :-
+    fresh_io_endpoint_token(Token),
+    atom_string(Token, RequestId).
 
 random_actor_id(Id) :-
     repeat,
@@ -144,7 +172,7 @@ random_actor_id(Id) :-
 id_byte(Byte, Acc, Next) :- Next is Acc * 256 + Byte.
 
 actors:hook_make_pid(Pid) :-
-    make_id(Pid).
+    allocate_number(pid, Pid).
 
 actors:hook_make_ref(Ref) :-
     make_id(Ref).
@@ -165,7 +193,7 @@ actors:hook_local_pid(Pid0, LocalPid) :-
 distribution_init_main_pid :-
     thread_property(main, id(MainThreadId)),
     (   actors:thread_pid(MainThreadId, actor(N))
-    ->  make_id(MainPid),
+    ->  allocate_number(pid, MainPid),
         retractall(actors:pid_thread(actor(N), _)),
         retractall(actors:thread_pid(MainThreadId, _)),
         retractall(actors:main_pid(_)),
@@ -257,7 +285,7 @@ stop_failed_named_spawn(Node-Pid) :-
     % Runtime-owned cleanup uses the existing exit command even if failure
     % preceded installation of the caller's remote ownership/routing rows.
     best_effort(
-        (make_id(Request),number_string(Request,RequestId),
+        (request_token(RequestId),
          safe_remote_kill_send(Node,Pid,kill,
              json{command:exit,pid:Pid,reason:kill,request_id:RequestId}))),
     self(Self), Compound=Pid@Node,
@@ -835,7 +863,7 @@ ws_send_json(Node, WebSocket, Dict0) :-
 %   `spawned(Pid)` event.
 remote_request_spawn(Node0, Command0, RemotePid) :-
     normalize_node_url(Node0, NodeURL),
-    make_id(Request), number_string(Request, RequestId),
+    request_token(RequestId),
     put_dict(request_id, Command0, RequestId, Command),
     forall(hook_remote_spawn_start(NodeURL), true),
     ws_mutex(NodeURL, ws_spawn_lock, Mutex),
