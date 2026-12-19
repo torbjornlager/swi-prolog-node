@@ -1290,7 +1290,7 @@ ws_build_toplevel_options(Queue, UserOptions, SpawnOptions) :-
     ws_build_toplevel_options(Queue, Queue, UserOptions, SpawnOptions).
 
 ws_build_toplevel_options(Queue, IoTarget, UserOptions, SpawnOptions) :-
-    make_id(Ref),
+    actors:monitor_reference(Ref),
     exclude(ws_reserved_option, UserOptions, FilteredOptions),
     apply_node_ptcp_limits(FilteredOptions, LimitedOptions),
     SpawnOptions = [
@@ -1307,7 +1307,7 @@ ws_build_bare_options(Queue, UserOptions, SpawnOptions) :-
     ws_build_bare_options(Queue, Queue, UserOptions, SpawnOptions).
 
 ws_build_bare_options(Queue, IoTarget, UserOptions, SpawnOptions) :-
-    make_id(Ref),
+    actors:monitor_reference(Ref),
     exclude(ws_reserved_option, UserOptions, FilteredOptions),
     SpawnOptions = [
         target(Queue),

@@ -200,6 +200,7 @@ call actors/1 or whereis/2, but it must not use the actor primitives
 
 :- use_module(library(debug)).
 :- use_module(library(crypto)).
+:- use_module(library(apply), [foldl/4]).
 :- use_module(library(option)).
 :- use_module(library(error)).
 :- use_module(library(aggregate)).
@@ -435,7 +436,7 @@ make_pid(Pid) :-
 
 %!  make_ref(-Ref) is det.
 %
-%   Mint a fresh monitor reference (an opaque token, not a pid).
+%   Mint a general-purpose reference for promises and other protocols.
 make_ref(Ref) :-
     (   hook_make_ref(Ref0)
     ->  Ref = Ref0
@@ -1151,10 +1152,23 @@ monitor_target(Pid, Ref) :-
     self(Self),
     canonical_pid(Pid, CanonPid),
     forall(hook_check_monitor(CanonPid), true),
-    make_ref(Ref),
+    monitor_reference(Ref),
     with_mutex(actors_monitor_lifecycle,
         install_monitor(Self, CanonPid, Ref, Outcome)),
     deliver_missing_monitor(Outcome, Self, Ref, CanonPid).
+
+% Monitor references can outlive demonitor/1 in mailboxes and remote
+% notifications. Never recycle their sequence, even after delivery. The
+% random suffix keeps them opaque across processes and restarts. The high
+% part also keeps them outside the compact PID and promise ID ranges.
+% JSON transports these wide integers as exact decimal strings.
+monitor_reference(Ref) :-
+    crypto_n_random_bytes(16, Bytes),
+    flag(wp_monitor_sequence, Seq, Seq+1),
+    Prefix is Seq+1,
+    foldl(monitor_byte, Bytes, Prefix, Ref).
+
+monitor_byte(Byte, Acc, Next) :- Next is Acc*256+Byte.
 
 %!  install_monitor(+Watcher, +Pid, +Ref, -Outcome) is det.
 %

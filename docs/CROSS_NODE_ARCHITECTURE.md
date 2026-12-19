@@ -1332,20 +1332,26 @@ duplicate suppression.
 A delegated route is recorded before waiting for a spawn acknowledgement. When
 the last locally hosted actor in a lineage ends, `lineage_close` reclaims that
 lineage at the peer, including spawns whose pid has not yet been acknowledged.
-Spawn commands carry a fresh decimal-string `request_id`, echoed on `spawned`
+Spawn commands carry a fresh opaque string `request_id`, echoed on `spawned`
 and spawn-error responses, so a late reply to an abandoned request cannot
 satisfy a subsequent spawn. Older peers may omit this correlation field; they
 do not provide the same cancellation-race guarantee. Closed spawn reply queues
 remain alive until their waiter observes closure, then are destroyed.
 
-The demonstrator deliberately uses ten-digit pids and public references to keep
-interactive output compact. They use CSPRNG rejection sampling and lifetime
-non-reuse, but provide only about 33 bits of entropy. Production deployments
-should widen identities and correlation references (for example to 128 random
-bits); pid entropy remains defence in depth, never authorization. Hidden
-lineage and account tokens retain their 128-bit format. Current compact local
-pids serialize as JSON numbers; wider identities remain supported as decimal
-strings to avoid JavaScript Number rounding.
+In the quarantine experiment, local PIDs are random ten-digit integers.
+A PID is reserved through startup and retirement and becomes eligible for
+reuse after 600 seconds. A sufficiently old address can reach a different
+actor. PID knowledge is never authorization.
+
+Explicit monitors and the WebSocket server's internal spawn monitors use
+a process-wide sequence with a fresh 128-bit random suffix. No historical
+monitor IDs are stored. Native code treats these values as opaque integers.
+JSON clients must retain their exact decimal strings, including in down
+notifications. Never coerce them to JavaScript numbers. The sequence
+provides distinct values in a process, and the random suffix separates
+independent processes. Implicit monitor(true) down messages still use the
+PID as the reference. Caller-supplied references are preserved. General
+make_ref/1, promise and namespace IDs retain their existing lifetimes.
 
 ### Public peer credentials
 

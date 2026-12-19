@@ -72,4 +72,40 @@ test(concurrent) :-
     forall(member(I,Ids), assertion(distribution:retired_pid(I,_))).
 
 mint(_, Id) :- distribution:allocate_number(pid,Id).
+
+test(monitor_churn) :-
+    actors:self(Me),
+    distribution:issued_id_trie(T), trie_property(T,value_count(N)),
+    forall(between(1,1000,_),
+           ( actors:monitor(Me,R), actors:demonitor(R,[flush]),
+             assertion(\+ actors:monitor(Me,_,R)) )),
+    assertion(trie_property(T,value_count(N))).
+
+test(monitor_concurrent_wire_identity) :-
+    numlist(1,2000,Jobs),
+    concurrent_maplist(mint_monitor,Jobs,Refs),
+    sort(Refs,Unique), assertion(same_length(Unique,Refs)),
+    forall(member(R,Refs),
+           ( assertion(R>9007199254740991),
+             node_response:json_monitor_reference(R,S),
+             assertion(string(S)), assertion(number_string(R,S)) )).
+
+mint_monitor(_,R) :- actors:monitor_reference(R).
+
+test(ws_spawn_refs) :-
+    distribution:issued_id_trie(T), trie_property(T,value_count(N)),
+    node_ws:ws_build_bare_options(test,[],Bare),
+    node_ws:ws_build_toplevel_options(test,[],Top),
+    memberchk(monitor_ref(A),Bare), memberchk(monitor_ref(B),Top),
+    assertion(A\==B), assertion(A>9999999999), assertion(B>9999999999),
+    assertion(trie_property(T,value_count(N))).
+
+test(late_down_cannot_match_new_monitor) :-
+    actors:self(Me),
+    actors:monitor(Me,Old), actors:demonitor(Old),
+    setup_call_cleanup(actors:monitor(Me,New),
+        ( assertion(Old\==New), actors:demonitor(Old,[flush]),
+          assertion(actors:monitor(Me,Me,New)) ),
+        actors:demonitor(New,[flush])).
+
 :- end_tests(pid_quarantine).
