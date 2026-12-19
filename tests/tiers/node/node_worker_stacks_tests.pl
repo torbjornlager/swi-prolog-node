@@ -45,6 +45,7 @@ large_relay(Queue, Parent) :-
 
 relay_burst(Queue, Parent) :-
     deep(50000),
+    statistics(local, Large), Large > 1572864,
     relay_get_message(Queue, First),
     % A message handler can take longer than the idle delay.
     sleep(0.35),
@@ -82,14 +83,11 @@ test(reader_trims_between_frames_and_accepts_close) :-
         unwrap_predicate(websocket:ws_receive(_,_,_), reader_check)).
 
 
-test(oversized_relay_trims_on_idle_and_accepts_close) :-
+test(oversized_relay_trims_and_accepts_close) :-
     thread_self(Parent),
     setup_call_cleanup(message_queue_create(Q),
       setup_call_cleanup(thread_create(large_relay(Q, Parent), T, []),
         ( thread_get_message(Parent, relay_ready(Q), [timeout(3)]),
-          sleep(0.05),
-          thread_statistics(T, local, Before),
-          assertion(Before >= 1572864),
           call_with_time_limit(3, wait_small(T))
         ),
         ( thread_send_message(Q, '$ws_close'),
@@ -97,7 +95,7 @@ test(oversized_relay_trims_on_idle_and_accepts_close) :-
           assertion(Status == true)
         )), message_queue_destroy(Q)).
 
-test(queued_messages_preserve_order_and_reuse_stacks) :-
+test(queued_messages_preserve_order_and_trim_surplus) :-
     thread_self(Parent),
     setup_call_cleanup(message_queue_create(Q),
       ( thread_send_message(Q, first),
@@ -107,8 +105,8 @@ test(queued_messages_preserve_order_and_reuse_stacks) :-
         assertion(Status == true),
         thread_get_message(Parent, received(Q, A, B, During, After), [timeout(1)]),
         assertion(A-B == first-'$ws_close'),
-        assertion(During >= 1572864),
-        assertion(After >= 1572864)
+        assertion(During < 1572864),
+        assertion(After < 1572864)
       ), message_queue_destroy(Q)).
 
 

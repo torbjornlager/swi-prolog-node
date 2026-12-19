@@ -1,6 +1,6 @@
 % Shared by distribution readers and the node's HTTP and relay workers.
 % Keep this module independent of the HTTP server and its event listeners.
-:- module(worker_stack_policy, [oversized/0, trim_reader_stack/0]).
+:- module(worker_stack_policy, [oversized/0, trim_before_wait/0]).
 
 oversized :-
     statistics(local, Local),
@@ -13,9 +13,9 @@ oversized :-
     statistics(trailused, TU),
     4 * (LU + GU + TU) < Capacity.
 
-% Run in the socket reader itself, between frames. The check must never
-% block the read or discard a frame. Match the experimental relay threshold.
-trim_reader_stack :-
+% Check only on the owning thread between messages. A busy connection
+% may never reach the idle timeout.
+trim_before_wait :-
     (   statistics(local, Local),
         Local > 1572864,
         oversized

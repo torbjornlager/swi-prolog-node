@@ -11,7 +11,7 @@ threads or change the server's queue and idle timeout handling.
 :- use_module(library(http/thread_httpd), [http_current_server/2, http_current_worker/2]).
 :- use_module(library(time), [alarm/4, remove_alarm/1]).
 
-:- use_module(worker_stack_policy, [oversized/0]).
+:- use_module(worker_stack_policy, [oversized/0, trim_before_wait/0]).
 
 :- thread_local pending_trim/1.
 
@@ -48,10 +48,11 @@ trim_if_idle :-
 
 %!  relay_get_message(+Queue, -Message) is det.
 %
-%   Only oversized relays need a timed wait. Receiving a message (including
-%   the close sentinel) ends the wait, so a burst reuses the allocation.
+%   Release surplus local capacity before waiting, even during bursts.
+%   Retain the timed idle check for other oversized stacks.
 %   After one quiet interval, trim in the relay itself and block normally.
 relay_get_message(Queue, Message) :-
+    trim_before_wait,
     (   oversized
     ->  trim_delay(Delay),
         (   thread_get_message(Queue, Message, [timeout(Delay)])
