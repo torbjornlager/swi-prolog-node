@@ -119,7 +119,7 @@ but must preserve the portable subset's copying semantics.
 |---|---|
 | `self/1` | Canonical pid of the current actor or thread |
 | `canonical_pid/2` | Normalize pid to `Id@URL` |
-| `make_id/1` | Reserve a ten-digit reference or namespace ID for the process lifetime. Local PIDs use a separate live set and a 600-second retirement queue. |
+| `make_id/1` | Reserve a ten-digit reference or namespace ID for the process lifetime. Local PIDs and generated monitor references share a live set and a 600-second retirement queue. |
 | `spawn/3` | Local spawn with options `node`, `link`, `monitor`, `monitor_target`, `monitor_ref` |
 | `send/2` | Send to a pid's mailbox (local) |
 | `exit/2` | Terminate an actor (local) |
@@ -1338,20 +1338,26 @@ satisfy a subsequent spawn. Older peers may omit this correlation field; they
 do not provide the same cancellation-race guarantee. Closed spawn reply queues
 remain alive until their waiter observes closure, then are destroyed.
 
-In the quarantine experiment, local PIDs are random ten-digit integers.
-A PID is reserved through startup and retirement and becomes eligible for
-reuse after 600 seconds. A sufficiently old address can reach a different
-actor. PID knowledge is never authorization.
+In the native quarantine experiment, each process draws random ten-digit
+numbers from one pool for local PIDs, explicit monitors, spawn monitors
+with an output variable and internal WebSocket monitors. Allocation skips
+live numbers, permanent reservations and numbers retired less than 600
+seconds ago. A generated monitor reference also excludes the target PID's
+number, including for remote targets.
 
-Explicit monitors and the WebSocket server's internal spawn monitors use
-a process-wide sequence with a fresh 128-bit random suffix. No historical
-monitor IDs are stored. Native code treats these values as opaque integers.
-JSON clients must retain their exact decimal strings, including in down
-notifications. Never coerce them to JavaScript numbers. The sequence
-provides distinct values in a process, and the random suffix separates
-independent processes. Implicit monitor(true) down messages still use the
-PID as the reference. Caller-supplied references are preserved. General
-make_ref/1, promise and namespace IDs retain their existing lifetimes.
+PIDs stay reserved through startup and actor teardown. A generated reference
+stays reserved until its monitor ends, including cancellation, watcher exit,
+startup failure and connection loss. Both kinds enter the same retirement
+queue. Allocation and retirement lazily clear expired entries. Memory use
+therefore depends on live counts and recent churn.
+
+Each process manages its own pool. After expiry, a stale address can reach
+a replacement actor and an old queued `down/3` can match a reused reference.
+Match both PID and reference where possible. PID knowledge is never authorization.
+
+Legacy `monitor(true)` uses the PID itself as the reference. Caller-supplied
+internal references retain their existing semantics. Request IDs, general
+`make_ref/1`, promises and namespaces keep their existing lifetimes.
 
 ### Public peer credentials
 

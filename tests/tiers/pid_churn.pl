@@ -5,19 +5,19 @@ trial :-
     trie_property(T,value_count(Base)),
     forall(between(1,12,Cycle),
         ( time(forall(between(1,10000,_),
-                      (distribution:allocate_number(pid,P),distribution:finish_pid(P)))),
-          aggregate_all(count,distribution:retired_pid(_,_),10000),
+                      (actors:allocate_number(pid,P),actors:retire_number(P,pid)))),
+          aggregate_all(count,actors:retired_id(_,_),10000),
           trie_property(T,value_count(Base)),
           garbage_collect_clauses, storage(Peak),
-          time(distribution:expire_pids(1.0e20)),
-          \+ distribution:retired_pid(_,_),
+          time(actors:expire_ids(1.0e20)),
+          \+ actors:retired_id(_,_),
           garbage_collect_clauses,
           storage(Bytes),
           format('cycle ~d, predicate bytes held ~d, expired ~d~n',[Cycle,Peak,Bytes]) )).
 
 storage(Bytes) :-
-    predicate_property(distribution:reserved_pid(_),size(A)),
-    predicate_property(distribution:retired_pid(_,_),size(B)),
+    predicate_property(actors:active_number(_,_),size(A)),
+    predicate_property(actors:retired_id(_,_),size(B)),
     Bytes is A+B.
 
 baseline :-

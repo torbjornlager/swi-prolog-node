@@ -210,7 +210,17 @@ Options must be unary terms in a proper list. Unknown names, wrong arities,
 and misplaced wrapper options (including plain `spawn/3`'s unsupported
 `name/1`) raise `error(domain_error(spawn_option,Option),_)`. Invalid values
 raise type, domain, or instantiation errors with `actors:spawn/3` in the
-context. `link/1` and `monitor/1` require booleans; `node/1` takes an atom or
+context. `link/1` requires a boolean. Native `monitor(false)` disables monitoring.
+With `monitor(true)`, termination yields `down(Pid, Pid, Reason)` as before.
+Use a fresh variable in `monitor(Ref)` to install a monitor at spawn time
+and receive a distinct ten-digit integer. The first monitor option wins.
+
+```prolog
+?- spawn(true, Pid, [monitor(Ref)]),
+   receive({down(Pid, Ref, Reason) -> true}).
+```
+
+`node/1` takes an atom or
 string. Isolation declares `src_text/1`, `src_list/1`, `src_uri/1`, and
 `src_predicates/1` through a lower-layer validation hook: text retains the
 native atom/string/codes/chars convention, source lists must be proper
@@ -357,7 +367,7 @@ and before pid allocation.
 The raw bare-actor WebSocket endpoint validates client options before source
 preparation, capacity reservation, or server metadata injection. Internal
 `source_module/1`, `inherit_goal_module/1`, `isolation_io/1`,
-`monitor_target/1`, and `monitor_ref/1` remain recognized and shape-checked for
+`monitor_target/1`, `fresh_monitor_target/1`, and `monitor_ref/1` remain recognized and shape-checked for
 framework setup, but raw remote clients receive
 `error(permission_error(option,internal_spawn_option,Option),_)` for these
 fields. Existing native authority checks remain in force.
@@ -1385,7 +1395,9 @@ clause; a failing guard defers the message rather than consuming it. When a
 The default timeout goal is `true`, so timeout expiry succeeds unless
 `on_timeout(fail)` (or another failing goal) is supplied explicitly.
 
-`monitor(Pid, Ref)` returns a fresh opaque reference. If `Pid` has already
+`monitor(Pid, Ref)` returns a fresh opaque reference. In the native experiment,
+generated references and PIDs share a ten-minute quarantine after retirement.
+Older queued notifications can match a reused number. If `Pid` has already
 terminated, the caller immediately receives `down(Pid, Ref, no_process)`.
 Monitor installation, actor termination and `demonitor(Ref, [flush])` are
 serialized: either termination delivers one `down/3`, or demonitoring removes

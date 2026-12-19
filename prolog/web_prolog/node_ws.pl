@@ -1289,15 +1289,13 @@ ws_build_toplevel_options(Queue, UserOptions, SpawnOptions) :-
     ws_build_toplevel_options(Queue, Queue, UserOptions, SpawnOptions).
 
 ws_build_toplevel_options(Queue, IoTarget, UserOptions, SpawnOptions) :-
-    actors:monitor_reference(Ref),
     exclude(ws_reserved_option, UserOptions, FilteredOptions),
     apply_node_ptcp_limits(FilteredOptions, LimitedOptions),
     SpawnOptions = [
         target(Queue),
         io_target(IoTarget),
         link(false),
-        monitor_target(Queue),
-        monitor_ref(Ref)
+        fresh_monitor_target(Queue)
         | LimitedOptions
     ].
 
@@ -1306,14 +1304,12 @@ ws_build_bare_options(Queue, UserOptions, SpawnOptions) :-
     ws_build_bare_options(Queue, Queue, UserOptions, SpawnOptions).
 
 ws_build_bare_options(Queue, IoTarget, UserOptions, SpawnOptions) :-
-    actors:monitor_reference(Ref),
     exclude(ws_reserved_option, UserOptions, FilteredOptions),
     SpawnOptions = [
         target(Queue),
         io_target(IoTarget),
         link(false),
-        monitor_target(Queue),
-        monitor_ref(Ref)
+        fresh_monitor_target(Queue)
         | FilteredOptions
     ].
 
@@ -1463,7 +1459,7 @@ ws_kill_actor(Pid) :-
 %   remembered isotope-session state, any cleanup monitor, and the actor
 %   thread itself — so a failed spawn leaks nothing.  Idempotent.
 ws_discard_failed_session(Pid) :-
-    retractall(actors:monitor(_, Pid, _)),
+    actors:discard_monitors(_, Pid, _),
     ws_forget_actor_registry(Pid),
     forget_ws_actor_metadata(Pid),
     forget_ws_actor_owner(Pid),
@@ -1768,7 +1764,7 @@ ws_actor_queues(Pid0, Queues) :-
 
 notify_ws_actor_termination([], _Pid, _Reason).
 notify_ws_actor_termination([Queue|Queues], Pid, Reason) :-
-    retractall(actors:monitor(Queue, Pid, _)),
+    actors:discard_monitors(Queue, Pid, _),
     %  Use the canonical 3-arity down(Pid, Ref, Reason) form
     %  (manual.html:210).  No specific monitor Ref applies here -- this
     %  is the WS layer fabricating a "your actor died" notification at

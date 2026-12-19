@@ -92,6 +92,16 @@ test(deferred_boolean_and_sharing,
        receive({down(Pid,Pid,true)->true},[timeout(2),on_timeout(fail)]),
        assertion(thread_get_message(Q,fetched('/safe'),[timeout(0)]))))).
 
+test(fresh_monitor_public_spawn,
+     [forall(member(Mode,[blacklist,whitelist]))]) :-
+    with_mode(Mode,
+        ( Options=[monitor(Ref)],
+          test_spawn_source_validation:checked(spawn(true,Pid,Options)),
+          assertion(var(Ref)),
+          with_public_execution_profile(actor,spawn(true,Pid,Options)),
+          assertion(integer(Ref)),
+          receive({down(Pid,Ref,true)->true},[timeout(2),on_timeout(fail)]) )).
+
 test(deferred_option_entry_is_not_instantiated,
      [forall(member(Mode,[blacklist,whitelist]))]) :-
     with_mode(Mode,with_source(Base,Q,
@@ -105,7 +115,7 @@ test(deferred_option_entry_is_not_instantiated,
 test(unknown_value_raises_at_runtime_without_fetch,
      [forall(member(Mode,[blacklist,whitelist]))]) :-
     with_mode(Mode,with_source(Base,Q,
-      (test_spawn_source_validation:url(Base,'/safe',URI),Options=[src_uri(URI),monitor(Bool)],
+      (test_spawn_source_validation:url(Base,'/safe',URI),Options=[src_uri(URI),link(Bool)],
        test_spawn_source_validation:checked(spawn(true,Pid,Options)),
        assertion(var(Bool)),
        catch(with_public_execution_profile(actor,spawn(true,Pid,Options)),E,true),

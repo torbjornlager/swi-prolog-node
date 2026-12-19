@@ -106,55 +106,12 @@ best_effort_fail(Goal) :-
                 *   PID MINTING (layer-0 hooks) *
                 *******************************/
 
-% References and namespace IDs retain process-lifetime uniqueness.
-% Only PIDs are recyclable. One lock covers all numeric reservations,
-% including the interval before the child publishes pid_thread/2.
-:- dynamic issued_id_trie/1, reserved_pid/1, retired_pid/2.
-
-make_id(Id) :- allocate_number(reference, Id).
-
-allocate_number(Kind, Id) :-
-    with_mutex('$make_id',
-        ( get_time(Now),
-          expire_pids(Now),
-          ( issued_id_trie(T) -> true
-          ; trie_new(T), assertz(issued_id_trie(T))
-          ),
-          repeat,
-          random_actor_id(Candidate),
-          reserve_number(Kind, T, Candidate),
-          !
-        )),
-    Id = Candidate.
-
-reserve_number(Kind, T, Id) :-
-    \+ reserved_pid(Id),
-    \+ actors:pid_thread(Id, _),
-    \+ retired_pid(Id, _),
-    \+ trie_lookup(T, Id, _),
-    ( Kind == pid -> assertz(reserved_pid(Id))
-    ; trie_insert(T, Id, true)
-    ).
-
-% FIFO in retirement order. The first unexpired entry ends the sweep.
-expire_pids(Now) :-
-    ( retired_pid(Id, Until)
-    -> ( Until =< Now
-       -> retractall(retired_pid(Id, _)), expire_pids(Now)
-       ; true )
-    ; true ).
+% The permanent trie is reserved for general references and namespaces.
+make_id(Id) :- actors:allocate_number(permanent, Id).
+issued_id_trie(T) :- actors:issued_id_trie(T).
 
 actors:hook_pid_finished(Id) :-
-    distribution:finish_pid(Id).
-
-finish_pid(Id) :-
-    with_mutex('$make_id',
-        ( get_time(Now),
-          expire_pids(Now),
-          ( retract(reserved_pid(Id))
-          -> Until is Now + 600, assertz(retired_pid(Id, Until))
-          ; true )
-        )).
+    actors:retire_number(Id, pid).
 
 % Request correlation uses opaque random tokens, with state held only
 % while the request is pending, as for remote I/O.
@@ -162,18 +119,8 @@ request_token(RequestId) :-
     fresh_io_endpoint_token(Token),
     atom_string(Token, RequestId).
 
-random_actor_id(Id) :-
-    repeat,
-    crypto_n_random_bytes(5, Bytes),
-    foldl(id_byte, Bytes, 0, Raw),
-    % Reject the short tail before reducing to the nine-billion-value space.
-    Raw < 1098000000000, !,
-    Id is 1000000000 + Raw mod 9000000000.
-
-id_byte(Byte, Acc, Next) :- Next is Acc * 256 + Byte.
-
 actors:hook_make_pid(Pid) :-
-    allocate_number(pid, Pid).
+    actors:allocate_number(pid, Pid).
 
 actors:hook_make_ref(Ref) :-
     make_id(Ref).
@@ -194,7 +141,7 @@ actors:hook_local_pid(Pid0, LocalPid) :-
 distribution_init_main_pid :-
     thread_property(main, id(MainThreadId)),
     (   actors:thread_pid(MainThreadId, actor(N))
-    ->  allocate_number(pid, MainPid),
+    ->  actors:allocate_number(pid, MainPid),
         retractall(actors:pid_thread(actor(N), _)),
         retractall(actors:thread_pid(MainThreadId, _)),
         retractall(actors:main_pid(_)),
@@ -273,11 +220,23 @@ check_remote_name_active :-
 same_remote_node(A,B) :-
     pid_utils:normalize_node_url(A,Node),pid_utils:normalize_node_url(B,Node).
 
+% Bindings unwind when publication throws. Remember only the monitor
+% installed by this spawn, leaving unrelated application monitors alone.
+:- thread_local named_spawn_monitor/3.
+
 finish_remote_name(Token, ScopeRef, Catcher) :-
     erase(ScopeRef),
     with_mutex(actors_registry,
         (findall(Node-Pid,retract(remote_named_start(Token,Node,_,Pid,_)),Owned),
          actors:finish_spawn_name(Token,Catcher))),
+    ( retract(named_spawn_monitor(Token, Target, Ref))
+    -> ( Catcher == exit -> true
+       ; self(Self),
+         with_mutex(actors_monitor_lifecycle,
+             ( actors:discard_monitors(Self,Target,Ref),
+               retractall(node_controller:remote_monitor_(Self,Target,Ref)) )),
+         (actors:actor_terminating -> true ; best_effort(actors:demonitor(Ref,[flush]))) )
+    ; true ),
     (Catcher == exit -> true
     ; maplist(stop_failed_named_spawn,Owned)).
 
@@ -367,12 +326,7 @@ spawn_remote(Goal, RemotePid@NodeURL, Node0, Options) :-
     %  Ordering matters: target last means a buffered down arriving in
     %  the race window has the monitor entries it needs by the time
     %  flush replays it.
-    option(monitor(Monitor), Options, false),
-    (   Monitor == true
-    ->  assertz(actors:monitor(Self, CompoundPid, CompoundPid)),
-        node_controller:add_remote_monitor(Self, CompoundPid, CompoundPid)
-    ;   true
-    ),
+    install_remote_spawn_monitor(Self, CompoundPid, Options),
     option(link(Link), Options, true),
     (   Link == true
     ->  assertz(actors:link(Self, CompoundPid)),
@@ -381,6 +335,17 @@ spawn_remote(Goal, RemotePid@NodeURL, Node0, Options) :-
     ),
     register_remote_pid(CompoundPid, Self),
     flush_pending_for_pid(NodeURL, RemotePid).
+
+install_remote_spawn_monitor(Self, Pid, Options) :-
+    with_mutex(actors_monitor_lifecycle,
+        ( actors:install_spawn_monitor(Self, Pid, Options, Result),
+          ( Result = installed(Ref)
+          -> node_controller:add_remote_monitor(Self, Pid, Ref),
+             ( remote_named_scope(Token)
+             -> assertz(named_spawn_monitor(Token, Pid, Ref))
+             ; true )
+          ; true )
+        )).
 
 %!  normalize_goal_module(+GoalModule0, +PlainGoal, -GoalModule) is det.
 normalize_goal_module(actors, Plain, user) :-
@@ -411,6 +376,7 @@ local_only_spawn_option(node(_)).
 local_only_spawn_option(link(_)).
 local_only_spawn_option(monitor(_)).
 local_only_spawn_option(monitor_target(_)).
+local_only_spawn_option(fresh_monitor_target(_)).
 local_only_spawn_option(monitor_ref(_)).
 local_only_spawn_option(name_reservation(_)).
 local_only_spawn_option(source_module(_)).
@@ -736,6 +702,8 @@ actors:hook_demonitor(Ref) :-
     node_controller:remove_remote_monitor_by_ref(Ref).
 
 actors:hook_stop(GlobalPid) :-
+    with_mutex(actors_monitor_lifecycle,
+        retractall(node_controller:remote_monitor_(GlobalPid, _, _))),
     node_controller:take_remote_children_for_parent(GlobalPid, _Drained),
     forget_io_endpoints_for_target(GlobalPid).
 
@@ -814,11 +782,7 @@ spawn_remote_toplevel(RemotePid, NodeURL, SourceModule, Options) :-
     %  Install monitor + link first, then register the target (the
     %  readiness marker for inbound dispatch), then flush.  See
     %  spawn_remote/4 for the rationale.
-    (   option(monitor(true), Options)
-    ->  assertz(actors:monitor(Self, CompoundPid, CompoundPid)),
-        node_controller:add_remote_monitor(Self, CompoundPid, CompoundPid)
-    ;   true
-    ),
+    install_remote_spawn_monitor(Self, CompoundPid, Options),
     %  Mirror the link-default behavior of the remote spawn path.
     %  Without this, a cross-node toplevel_spawn never installs the
     %  parent->child link, so when the parent dies, stop/2 has no link
@@ -841,6 +805,7 @@ remote_toplevel_spawn_options(Options0, SourceModule, RemoteOptions) :-
 remote_toplevel_local_option(node(_)).
 remote_toplevel_local_option(link(_)).
 remote_toplevel_local_option(monitor(_)).
+remote_toplevel_local_option(fresh_monitor_target(_)).
 remote_toplevel_local_option(target(_)).
 remote_toplevel_local_option(source_module(_)).
 remote_toplevel_local_option(name(_)).
@@ -1197,7 +1162,7 @@ deliver_remote_down_via_controller(CompoundPid, Dict) :-
             retractall(actors:registered(_, _, AliasPid)),
             with_mutex(actors_monitor_lifecycle,
                 (   node_controller:take_remote_monitors_for_pid(CompoundPid, Entries),
-                    retractall(actors:monitor(_, CompoundPid, _)),
+                    actors:discard_monitors(_, CompoundPid, _),
                     %  The remote pid is gone; retire target and link state.
                     forall(hook_remote_retired(CompoundPid), true),
                     node_controller:forget_remote_target(CompoundPid),
@@ -1258,7 +1223,7 @@ remote_ws_connection_closed(NodeURL) :-
             with_mutex(actors_monitor_lifecycle,
                 (   node_controller:take_remote_monitors_on_node(NodeURL, MonitorEntries),
                     forall(member(monitor(Watcher, CompoundPid, Ref), MonitorEntries),
-                           ( retractall(actors:monitor(_, CompoundPid, _)),
+                           ( actors:discard_monitors(_, CompoundPid, _),
                              actors:send_system(Watcher, down(CompoundPid, Ref, connection_closed))
                            )),
                     node_controller:drop_remote_state_for_node(NodeURL)

@@ -76,7 +76,7 @@ cleanup_lifecycle_monitors(Token) :-
     with_mutex(actors_registry,
         with_mutex(actors_monitor_lifecycle,
             forall(member(owned(Self,Pid,Ref),Owned),
-                (retractall(actors:monitor(Self,Pid,Ref)),
+                (actors:discard_monitors(Self,Pid,Ref),
                  retractall(node_controller:remote_monitor_(Self,Pid,Ref)))))),
     lifecycle_diag(monitors_retired(Owned)),
     forall(member(owned(_,Pid,Ref),Owned),flush_lifecycle_down(Pid,Ref)),
@@ -213,6 +213,15 @@ test(remote_spawn_monitor_fires_down,
             Result = ok
         )).
 
+
+test(remote_spawn_monitor_output,[setup(flush_mailbox)]) :-
+    with_lifecycle_nodes(remote_spawn_monitor_output,
+        [node_spec(b, [profile(actor), auth(open)])],
+        ( remote_only_actor_url(URLB),
+          spawn(true,Pid,[node(URLB),monitor(Ref)]),
+          assertion(integer(Ref)),assertion(between(1000000000,9999999999,Ref)),
+          receive({down(Pid,Ref,true)->true},[timeout(5),on_timeout(fail)]),
+          assertion(actors:retired_id(Ref,_)) )).
 
 test(remote_retirement_withdraws_registered_alias,
      [setup(flush_mailbox)]) :-

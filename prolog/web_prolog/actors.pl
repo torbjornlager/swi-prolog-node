@@ -84,7 +84,7 @@ supplies a local default, so this library is fully functional alone.
 Identity-style (semidet; first solution wins, default = identity/fail):
 
   - hook_make_pid(-Pid): mint a fresh local pid.
-  - hook_make_ref(-Ref): mint a fresh monitor reference.
+  - hook_make_ref(-Ref): mint a fresh general-purpose reference.
   - hook_canonical_pid(+Pid0, -Pid): canonicalize/globalize a pid.
   - hook_local_pid(+Pid0, -LocalPid): localize a pid (fail = not local).
   - hook_self(-Pid): override self/1's result.
@@ -432,6 +432,59 @@ make_pid(Pid) :-
         Pid = actor(N)
     ).
 
+% Single process-local space for numeric PIDs, monitor references and
+% permanent IDs. The standalone layer still uses actor(N) as its PID.
+% Owner and target distinguish managed monitors from supplied references.
+:- dynamic active_number/2, retired_id/2, issued_id_trie/1.
+
+allocate_number(Kind, Id) :-
+    with_mutex('$make_id',
+        ( get_time(Now), expire_ids(Now),
+          ( issued_id_trie(T) -> true
+          ; trie_new(T), assertz(issued_id_trie(T))
+          ),
+          repeat,
+          random_actor_id(Candidate),
+          reserve_number(Kind, T, Candidate),
+          !
+        )),
+    Id = Candidate.
+
+reserve_number(Kind, T, Id) :-
+    \+ active_number(Id, _),
+    \+ pid_thread(Id, _),
+    \+ retired_id(Id, _),
+    \+ trie_lookup(T, Id, _),
+    ( Kind == permanent -> trie_insert(T, Id, true)
+    ; Kind = monitor(_, Target)
+    -> \+ (sub_term(Part, Target), Part == Id), assertz(active_number(Id, Kind))
+    ; Kind == pid, assertz(active_number(Id, pid))
+    ).
+
+% Both kinds enter one FIFO at retirement. Sweep lazily under '$make_id'.
+expire_ids(Now) :-
+    ( once(retired_id(Id, Until)), Until =< Now
+    -> retractall(retired_id(Id, _)), expire_ids(Now)
+    ; true ).
+
+retire_number(Id, Kind) :-
+    with_mutex('$make_id',
+        ( get_time(Now), expire_ids(Now),
+          ( retract(active_number(Id, Kind))
+          -> Until is Now + 600, assertz(retired_id(Id, Until))
+          ; true )
+        )).
+
+random_actor_id(Id) :-
+    repeat,
+    crypto_n_random_bytes(5, Bytes),
+    foldl(id_byte, Bytes, 0, Raw),
+    % Reject the short tail before reducing to the nine-billion-value space.
+    Raw < 1098000000000, !,
+    Id is 1000000000 + Raw mod 9000000000.
+
+id_byte(Byte, Acc, Next) :- Next is Acc * 256 + Byte.
+
 :- dynamic issued_local_ref/1.
 
 %!  make_ref(-Ref) is det.
@@ -480,7 +533,9 @@ pid_local(Pid0, LocalPid) :-
 %   Spawn a new process.  Options:
 %
 %     - monitor(+Bool)
-%       Send monitor events to the creator if the argument is `true`.
+%       true uses the child PID as reference. false suppresses the monitor.
+%     - monitor(-Ref)
+%       Bind a fresh ten-digit reference before the child can exit.
 %     - link(+Bool)
 %       If true, exit the spawned process if we exit.
 %     - node(+Node)
@@ -495,6 +550,9 @@ spawn(Goal, Pid) :-
 
 spawn(Goal, Pid, Options) :-
     validate_spawn_options(Options, runtime),
+    ( option(monitor(Out), Options), var(Out), Out == Pid
+    -> domain_error(distinct_pid_and_monitor, Options)
+    ; true ),
     forall(hook_check_spawn(Options), true),
     (   hook_spawn(Goal, Pid, Options)
     ->  true
@@ -538,7 +596,12 @@ spawn_local(Goal, Pid, Options) :-
     setup_call_cleanup(
         make_pid(LocalPid),
         start_reserved_actor(LocalPid, Pid, Goal, EffectiveOptions, Handoff),
-        ( Handoff = owner(parent) -> finish_pid_reservation(LocalPid) ; true )).
+        ( Handoff = owner(parent)
+        -> canonical_pid(LocalPid, FailedPid),
+           retractall(link(_, FailedPid)),
+           discard_monitors(_, FailedPid, _),
+           finish_pid_reservation(LocalPid)
+        ; true )).
 
 finish_pid_reservation(LocalPid) :-
     forall(hook_pid_finished(LocalPid), true).
@@ -603,13 +666,17 @@ spawn_option_spec(Name, Visibility, Validator) :-
     ).
 
 core_spawn_option(link, public, actors:validate_boolean).
-core_spawn_option(monitor, public, actors:validate_boolean).
+core_spawn_option(monitor, public, actors:validate_monitor_option).
+core_spawn_option(fresh_monitor_target, internal, error:must_be(nonvar)).
 core_spawn_option(target, public, error:must_be(nonvar)).
 core_spawn_option(io_target, public, error:must_be(nonvar)).
 core_spawn_option(node, public, actors:spawn_node_value).
 core_spawn_option(monitor_target, internal, error:must_be(nonvar)).
 core_spawn_option(monitor_ref, internal, error:must_be(nonvar)).
 core_spawn_option(name_reservation, internal, error:must_be(nonvar)).
+
+validate_monitor_option(Value) :-
+    ( var(Value) -> true ; validate_boolean(Value) ).
 
 % Private runtime validator: language Booleans have atom type and boolean domain.
 validate_boolean(Value) :-
@@ -651,11 +718,11 @@ spawn_local_activate(LocalPid, Pid, Goal, EffectiveOptions, Handoff) :-
     %  The parent records the link and the spawn-time monitor before the
     %  child thread exists, so no termination of the child can go
     %  unreported and no termination of the parent can miss the link.
-    install_spawn_relations(Self, Pid, EffectiveOptions),
-    local_actor_start_goal(Self, LocalPid, Goal, EffectiveOptions, StartGoal),
-    spawn_thread_options(ThreadOptions),
     catch(
         (
+            install_spawn_relations(Self, Pid, EffectiveOptions),
+            local_actor_start_goal(Self, LocalPid, Goal, EffectiveOptions, StartGoal),
+            spawn_thread_options(ThreadOptions),
             StopGoal0 = actors:stop_self(Self),
             (hook_stop_context(StopGoal0, StopGoal) -> true ; StopGoal=StopGoal0),
             % The child owns retirement even if its parent is interrupted
@@ -682,16 +749,33 @@ install_spawn_relations(Parent, Pid, Options) :-
     ->  assertz(link(Parent, Pid))
     ;   true
     ),
-    option(monitor(Monitor), Options, false),
-    (   Monitor == true
-    ->  assertz(monitor(Parent, Pid, Pid))
-    ;   true
+    install_spawn_monitor(Parent, Pid, Options, _).
+
+% Keep the first-option convention. Never unify a free output with true.
+install_spawn_monitor(Parent, Pid, Options, Result) :-
+    option(monitor(Value), Options, false),
+    ( Value == true
+    -> assertz(monitor(Parent, Pid, Pid)), Result = installed(Pid)
+    ; Value == false
+    -> Result = none
+    ; must_be(var, Value),
+      install_fresh_monitor(Parent, Pid, Value), Result = installed(Value)
     ).
+
+install_fresh_monitor(Watcher, Pid, Ref) :-
+    setup_call_catcher_cleanup(
+        allocate_number(monitor(Watcher, Pid), Fresh),
+        (Ref = Fresh, assertz(monitor(Watcher, Pid, Fresh))),
+        Status,
+        ( Status == exit -> true ; retire_monitor(Watcher, Pid, Fresh) )).
 
 remove_spawn_relations(Parent, Pid) :-
     retractall(link(Parent, Pid)),
-    retractall(monitor(Parent, Pid, Pid)).
+    discard_monitors(Parent, Pid, _).
 
+install_preconfigured_monitor(Pid, Options) :-
+    option(fresh_monitor_target(Target), Options), !,
+    install_fresh_monitor(Target, Pid, _).
 install_preconfigured_monitor(Pid, Options) :-
     option(monitor_target(Target), Options),
     !,
@@ -1001,8 +1085,10 @@ stop(Pid, Parent) :-
                     retractall(thread_pid(_, Pid)),
                     % Delivery can wake the observer before send_system/2
                     % returns.  Its first actors/1 must already exclude Pid.
+                    discard_monitors(GlobalPid, _, _),
                     forall(retract(monitor(Other, GlobalPid, Ref)),
-                           send_system(Other, down(GlobalPid, Ref, Reason)))
+                           ( retire_monitor(Other, GlobalPid, Ref),
+                             send_system(Other, down(GlobalPid, Ref, Reason)) ))
                 ))
         ))),
     retractall(actor_public_namespace(Pid, _)),
@@ -1152,23 +1238,24 @@ monitor_target(Pid, Ref) :-
     self(Self),
     canonical_pid(Pid, CanonPid),
     forall(hook_check_monitor(CanonPid), true),
-    monitor_reference(Ref),
     with_mutex(actors_monitor_lifecycle,
-        install_monitor(Self, CanonPid, Ref, Outcome)),
+        setup_call_catcher_cleanup(
+            allocate_number(monitor(Self, CanonPid), Fresh),
+            ( Ref = Fresh, install_monitor(Self, CanonPid, Fresh, Outcome) ),
+            Status,
+            ( Status == exit, Outcome == installed -> true
+            ; retractall(monitor(Self, CanonPid, Fresh)),
+              retire_monitor(Self, CanonPid, Fresh)
+            ))),
     deliver_missing_monitor(Outcome, Self, Ref, CanonPid).
 
-% Monitor references can outlive demonitor/1 in mailboxes and remote
-% notifications. Never recycle their sequence, even after delivery. The
-% random suffix keeps them opaque across processes and restarts. The high
-% part also keeps them outside the compact PID and promise ID ranges.
-% JSON transports these wide integers as exact decimal strings.
-monitor_reference(Ref) :-
-    crypto_n_random_bytes(16, Bytes),
-    flag(wp_monitor_sequence, Seq, Seq+1),
-    Prefix is Seq+1,
-    foldl(monitor_byte, Bytes, Prefix, Ref).
+retire_monitor(Watcher, Pid, Ref) :-
+    ( integer(Ref) -> retire_number(Ref, monitor(Watcher, Pid)) ; true ).
 
-monitor_byte(Byte, Acc, Next) :- Next is Acc*256+Byte.
+discard_monitors(Watcher, Pid, Ref) :-
+    with_mutex(actors_monitor_lifecycle,
+        forall(retract(monitor(Watcher, Pid, Ref)),
+               retire_monitor(Watcher, Pid, Ref))).
 
 %!  install_monitor(+Watcher, +Pid, +Ref, -Outcome) is det.
 %
@@ -1208,8 +1295,9 @@ demonitor(Ref, Options) :-
     maplist(validate_demonitor_option, Options),
     self(Self),
     with_mutex(actors_monitor_lifecycle,
-        (   (   retract(monitor(Self, _, Ref))
-            ->  forall(hook_demonitor(Ref), true)
+        (   (   retract(monitor(Self, Pid, Ref))
+            ->  retire_monitor(Self, Pid, Ref),
+                forall(hook_demonitor(Ref), true)
             ;   true
             )
         )),

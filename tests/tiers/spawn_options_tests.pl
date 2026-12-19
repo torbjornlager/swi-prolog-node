@@ -27,7 +27,7 @@ test(variable_option_not_instantiated) :-
     catch(spawn(true,Pid,[Option]),Error,true),
     assertion(Error=error(instantiation_error,_)),assertion(var(Option)),assertion(var(Pid)).
 test(variable_values_not_instantiated,
-     [forall(member(Option,[link(_),monitor(_),node(_),target(_),io_target(_)]))]) :-
+     [forall(member(Option,[link(_),node(_),target(_),io_target(_)]))]) :-
     arg(1,Option,Value),catch(spawn(true,Pid,[Option]),Error,true),
     assertion(Error=error(instantiation_error,_)),assertion(var(Value)),assertion(var(Pid)).
 test(non_list, [throws(error(type_error(list,bad),_))]) :- spawn(true,_,bad).
@@ -53,13 +53,18 @@ test(hook_extension) :-
     catch(spawn(true,_,[spawn_validation_test(bad)]),Error,true),
     assertion(Error=error(type_error(integer,bad),_)).
 test(internal_options_rejected_at_raw_boundary,
-     [forall(member(Option,[monitor_target(main),monitor_ref(test_ref)]))]) :-
+     [forall(member(Option,[monitor_target(main),monitor_ref(test_ref),fresh_monitor_target(main)]))]) :-
     catch(validate_spawn_options([Option],public),Error,true),
     assertion(Error=error(permission_error(option,internal_spawn_option,Option),_)).
 test(preconfigured_monitor_preserved) :-
     self(Self),spawn(true,Pid,[link(false),monitor_target(Self),monitor_ref(test_ref)]),
     receive({down(Pid,test_ref,Reason)->assertion(Reason==true)},
             [timeout(2),on_timeout(throw(missing_preconfigured_monitor))]).
+test(fresh_monitor_output) :-
+    spawn(true,Pid,[link(false),monitor(Ref)]),
+    assertion(integer(Ref)), assertion(between(1000000000,9999999999,Ref)),
+    assertion(Ref\==Pid),
+    receive({down(Pid,Ref,true)->true},[timeout(2),on_timeout(fail)]).
 test(first_monitor_option_kept) :-
     spawn(true,Pid,[link(false),monitor(true),monitor(false)]),
     receive({down(Pid,Pid,Reason)->assertion(Reason==true)},

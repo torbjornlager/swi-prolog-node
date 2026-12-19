@@ -1,5 +1,7 @@
 # PID quarantine experiment, 19 December 2026
 
+> Historical results below cover the earlier allocators. The [current native design](CROSS_NODE_ARCHITECTURE.md) shares a ten-minute quarantine between PIDs and ten-digit monitor references.
+
 The local branch `codex/pid-quarantine` starts with quarantine at `a9db68b`.
 Commit `003b154` changes the monitor allocator and `da7e970` changes wire text.
 Both changes are experimental. The runtime dependency and production images
