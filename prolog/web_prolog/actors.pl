@@ -1951,7 +1951,65 @@ default_io_target(Fallback, Fallback).
 %   solutions. Backtracking through that body never selects another message or
 %   clause.
 
-:- thread_local deferred/1.
+% The deferred FIFO lives on the receiving thread's Prolog heap. Both
+% endpoints are [] when empty. Store one private copy before leaving the
+% protected queue read. Only links to already persistent cells use
+% nb_linkarg/3, so backtracking cannot undo an enqueue or a removal.
+defer_message(Msg, Cell) :-
+    ( nb_current('$wp_deferred_fifo', Queue) -> true
+    ; nb_setval('$wp_deferred_fifo', fifo([],[],0)),
+      nb_getval('$wp_deferred_fifo', Queue)
+    ),
+    arg(2, Queue, Tail),
+    arg(3, Queue, Seq),
+    Id is Seq+1,
+    nb_setarg(3, Queue, Id),
+    nb_setarg(2, Queue, cell([],Msg,[],Id)),
+    arg(2, Queue, Cell),
+    ( Tail == [] -> nb_linkarg(1, Queue, Cell)
+    ; nb_linkarg(1, Cell, Tail),
+      nb_linkarg(3, Tail, Cell)
+    ).
+
+% Keep a fixed end point for this scan. A guard may itself receive.
+% Never expose stored variables to pattern bindings or guard side effects.
+deferred(Msg) :- deferred_message(Msg, _).
+
+deferred_message(Msg, Cell) :-
+    nb_current('$wp_deferred_fifo', fifo(First,_,Limit)),
+    First \== [],
+    deferred_cell(First, Limit, Cell),
+    arg(2, Cell, Stored),
+    duplicate_term(Stored, Msg).
+
+deferred_cell(Current, Limit, Cell) :-
+    arg(4, Current, Id),
+    Id =< Limit,
+    ( pending_cell(Current), Cell = Current
+    ; Id < Limit,
+      arg(3, Current, Next),
+      Next \== [],
+      deferred_cell(Next, Limit, Cell)
+    ).
+
+% A nested receive in a guard can consume the candidate or the old tail.
+% The sequence bound excludes later arrivals even if that tail disappears.
+pending_cell(Cell) :- arg(1, Cell, Prev), Prev \== removed.
+
+consume_deferred(Cell) :-
+    sig_atomic((pending_cell(Cell), unlink_deferred(Cell))),
+    forall(hook_message_consumed, true).
+
+unlink_deferred(Cell) :-
+    nb_getval('$wp_deferred_fifo', Queue),
+    Cell = cell(Prev,_,Next,_),
+    ( Prev == [] -> nb_linkarg(1, Queue, Next)
+    ; nb_linkarg(3, Prev, Next)
+    ),
+    ( Next == [] -> nb_linkarg(2, Queue, Prev)
+    ; nb_linkarg(1, Next, Prev)
+    ),
+    nb_setarg(1, Cell, removed).
 
 %!  discard_deferred(:Test) is det.
 %
@@ -1964,21 +2022,20 @@ default_io_target(Fallback, Fallback).
 :- meta_predicate discard_deferred(1).
 
 discard_deferred(Test) :-
-    forall(( clause(deferred(Msg), true, Ref),
+    forall(( deferred_message(Msg, Ref),
              call(Test, Msg)
            ),
-           (erase(Ref), forall(hook_message_consumed, true))).
+           consume_deferred(Ref)).
 
 receive(Clauses) :-
     receive(Clauses, []).
 
 receive(Clauses, Options) :-
     thread_self(Mailbox),
-    (   clause(deferred(Msg), true, Ref),
-        select_body(Clauses, Msg, Module, Body)
-    ->  erase(Ref),
-        forall(hook_message_consumed, true),
-        call(Module:Body)
+    (   deferred_message(Msg, Ref),
+        once(select_body(Clauses, Msg, Module, Body)),
+        consume_deferred(Ref)
+    ->  call(Module:Body)
     ;   receive(Mailbox, Clauses, Options)
     ).
 
@@ -2007,10 +2064,9 @@ receive_deadline_option(deadline(_)).
 % original position.
 receive_scan(Mailbox, Clauses, GetOptions, Options) :-
     (   receive_message(Mailbox, Msg, GetOptions, Ref)
-    ->  (   select_body(Clauses, Msg, Module, Body)
-        ->  erase(Ref),
-            forall(hook_message_consumed, true),
-            call(Module:Body)
+    ->  (   once(select_body(Clauses, Msg, Module, Body)),
+            consume_deferred(Ref)
+        ->  call(Module:Body)
         ;   receive_scan(Mailbox, Clauses, GetOptions, Options)
         )
     ;   option(on_timeout(Goal), Options, true),
@@ -2035,7 +2091,7 @@ receive_message(Mailbox, Msg, Options, Ref) :-
         maplist(zero_poll_option, Options)
     ->  sig_atomic((thread_peek_message(Mailbox, _),
                     thread_get_message(Mailbox, Msg),
-                    assertz(deferred(Msg), Ref)))
+                    defer_message(Msg, Ref)))
     ;   receive_wait_options(Mailbox, Options, Deadline, WaitOptions),
         receive_message_until(Mailbox, Msg, WaitOptions, Deadline, Ref)
     ).
@@ -2080,7 +2136,7 @@ receive_message_until(Mailbox, Msg, _Options, poll, Ref) :-
     !,
     sig_atomic((thread_peek_message(Mailbox, _),
                 thread_get_message(Mailbox, Msg),
-                assertz(deferred(Msg), Ref))).
+                defer_message(Msg, Ref))).
 % Preserve the native host extension that explicitly disables signal checks
 % while waiting. Public/default receives use the bounded interruptible path.
 receive_message_until(Mailbox, Msg, Options, Deadline, Ref) :-
@@ -2089,14 +2145,14 @@ receive_message_until(Mailbox, Msg, Options, Deadline, Ref) :-
     (Deadline == infinite -> FinalOptions=Options
     ; append(Options, [deadline(Deadline)], FinalOptions)),
     sig_atomic((thread_get_message(Mailbox, Msg, FinalOptions),
-                assertz(deferred(Msg), Ref))).
+                defer_message(Msg, Ref))).
 receive_message_until(Mailbox, Msg, Options, Deadline, Ref) :-
     get_time(Now),
     (Deadline == infinite -> Slice is Now+0.05
     ; Now < Deadline, Slice is min(Deadline, Now+0.05)),
     append(Options, [deadline(Slice)], SliceOptions),
     (   sig_atomic((thread_get_message(Mailbox, Msg, SliceOptions),
-                    assertz(deferred(Msg), Ref)))
+                    defer_message(Msg, Ref)))
     ->  true
     ;   % A failed slice leaves sig_atomic/1 before retrying: pending signals
         % can run here, even when the public receive has no timeout.
@@ -2213,3 +2269,58 @@ resolve_thread(Thread, Thread) :-
 send_thread_message(To, Message) :-
     resolve_thread(To, ThreadId),
     thread_send_message(ThreadId, Message).
+
+% Literal receives can execute the selected branch in the caller's clause.
+% A meta-call from receive_scan/4 would retain one frame per iteration of
+% an otherwise tail-recursive actor. Only the selector runs inside receive;
+% the mailbox, guards, commitment and consumption hooks stay unchanged.
+% An ordinary (non-meta) wrapper keeps the generated call out of expansion.
+receive_dispatch(Clauses, Options) :-
+    receive(Clauses, Options).
+
+expand_receive(Goal, Block, Options,
+               (actors:receive_dispatch(Module:{Selectors}, Wait), Dispatch)) :-
+    nonvar(Block), Block = {Arms},
+    prolog_load_context(module, Module),
+    predicate_property(Module:Goal, imported_from(actors)),
+    receive_timeout(Options, Wait, Tag, Default),
+    receive_arms(Arms, 1, _, Tag, Selectors, Default, Dispatch).
+
+% Never instantiate a dynamic arm during compilation. Leave the entire
+% receive to the interpreter if the clause tree is not statically known.
+receive_arms(Arms, I, End, Tag, Selectors, Default, Dispatch) :-
+    nonvar(Arms),
+    ( Arms = (Left;Right) ->
+        Selectors = (L;R),
+        receive_arms(Left, I, J, Tag, L, Rest, Dispatch),
+        receive_arms(Right, J, End, Tag, R, Default, Rest)
+    ; Arms = (Head -> Body),
+      End is I+1,
+      Selectors = (Head -> Tag=I),
+      branch_goal(Body, Goal),
+      Dispatch = (Tag == I -> Goal ; Default)
+    ).
+
+% A literal timeout handler can tail-call the actor too. With dynamic
+% options receive/2 executes its usual timeout goal and leaves Tag unbound.
+receive_timeout(Options, Wait, Tag, Default) :-
+    ( is_list(Options), maplist(nonvar, Options),
+      selectchk(on_timeout(Body), Options, Rest) ->
+        Wait = [on_timeout(Tag=timeout)|Rest],
+        branch_goal(Body, Handler),
+        Default = (Tag == timeout -> Handler ; true)
+    ; Wait = Options, Default = true
+    ).
+
+% Preserve the cut boundary previously supplied by call(Module:Body).
+branch_goal(Body, Goal) :-
+    ( (var(Body) ; sub_term(Term, Body), Term == (!)) ->
+        Goal = call(Body)
+    ; Goal = Body
+    ).
+
+:- multifile user:goal_expansion/2.
+user:goal_expansion(receive(Block), Expanded) :-
+    actors:expand_receive(receive(Block), Block, [], Expanded).
+user:goal_expansion(receive(Block, Options), Expanded) :-
+    actors:expand_receive(receive(Block, Options), Block, Options, Expanded).

@@ -19,13 +19,15 @@
 :- use_module('spawn_options_tests.pl', []).
 :- use_module('zero_poll_tests.pl', []).
 :- use_module('receive_handoff_tests.pl', []).
+:- use_module('receive_expansion_tests.pl', []).
+:- use_module('deferred_fifo_tests.pl', []).
 :- use_module('monitor_preflight_tests.pl', []).
 :- use_module('retirement_order_tests.pl', []).
 :- use_module('node_events_tests.pl', []).
 
 run_tier :-
     layer_honesty,
-    run_tests([ t0_receive, zero_poll, receive_handoff, monitor_preflight,
+    run_tests([ t0_receive, zero_poll, receive_handoff, receive_expansion, deferred_fifo, monitor_preflight,
                 retirement_order,
                 spawn_options,
                 node_events, node_events_off,
