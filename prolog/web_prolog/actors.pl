@@ -2274,17 +2274,22 @@ send_thread_message(To, Message) :-
 % A meta-call from receive_scan/4 would retain one frame per iteration of
 % an otherwise tail-recursive actor. Only the selector runs inside receive;
 % the mailbox, guards, commitment and consumption hooks stay unchanged.
-% An ordinary (non-meta) wrapper keeps the generated call out of expansion.
-receive_dispatch(Clauses, Options) :-
-    receive(Clauses, Options).
-
-expand_receive(Goal, Block, Options,
-               (actors:receive_dispatch(Module:{Selectors}, Wait), Dispatch)) :-
+% The compiled goal may itself be passed to spawn/3 and travel to another
+% node. Keep the selector in public syntax so receive gets its module
+% from the execution site, without shipping a private helper or module.
+expand_receive(Goal, Block, Options, (Select, Dispatch)) :-
     nonvar(Block), Block = {Arms},
     prolog_load_context(module, Module),
     predicate_property(Module:Goal, imported_from(actors)),
     receive_timeout(Options, Wait, Tag, Default),
-    receive_arms(Arms, 1, _, Tag, Selectors, Default, Dispatch).
+    receive_arms(Arms, 1, _, Tag, Selectors, Default, Dispatch),
+    (   Goal = receive(_)
+    ->  Select = receive({Selectors})
+    ;   Select = receive({Selectors}, Wait)
+    ),
+    % Re-expanding a selector only renames its tag. Stop at that point,
+    % including when the same tag is shared with the timeout handler.
+    Goal \=@= Select.
 
 % Never instantiate a dynamic arm during compilation. Leave the entire
 % receive to the interpreter if the clause tree is not statically known.

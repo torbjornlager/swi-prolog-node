@@ -588,6 +588,30 @@ test(cross_node_send_round_trip,
         )).
 
 
+% The compiled receive travels inside a meta-call. Both its guard and
+% timeout must execute in the remote actor, with shared variables intact.
+test(remote_compiled_receive,
+     [setup(flush_mailbox), forall(member(Mode, [guarded, timeout]))]) :-
+    with_lifecycle_nodes(remote_compiled_receive,
+        [node_spec(b, [profile(actor), auth(open)])],
+        (   remote_only_actor_url(URL),
+            self(Self),
+            ( Mode == guarded -> Limit = 5 ; Limit = 0 ),
+            lifecycle_spawn(
+                receive({probe(N) if N > 0 -> send(Self, selected(N))
+                         ; stop -> fail},
+                        [timeout(Limit), on_timeout(send(Self, expired))]),
+                Pid, [node(URL), monitor(true)]),
+            (   Mode == guarded
+            ->  send(Pid, probe(0)), send(Pid, probe(7)),
+                receive({selected(Value) -> assertion(Value == 7)},
+                        [timeout(5), on_timeout(fail)])
+            ;   receive({expired -> true}, [timeout(5), on_timeout(fail)])
+            ),
+            receive({down(Pid, _, true) -> true}, [timeout(5), on_timeout(fail)]),
+            wait_until(node_ws_actor_count(URL, 0), 5)
+        )).
+
 %  All sends issued through one remote addressing channel share the
 %  connection send mutex.  The collector records arrival order in reverse;
 %  five sequential sends must therefore produce [5,4,3,2,1].

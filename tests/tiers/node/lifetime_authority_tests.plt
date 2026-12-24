@@ -198,6 +198,53 @@ test(subtree_actor_quota_includes_children) :-
             kill_wait(Pid)),
         set_setting(node_lifetime:max_principal_actors, Old)).
 
+:- use_module(library(thread), [concurrent_maplist/3]).
+
+try_delivery(Pid, I, Outcome) :-
+    catch((send(Pid, queued(I)), Outcome = accepted),
+          error(resource_error(mailbox), _), Outcome = full).
+
+test(concurrent_senders_share_one_limit) :-
+    setup_call_cleanup(
+        (setting(node_lifetime:max_mailbox_messages, Old),
+         set_setting(node_lifetime:max_mailbox_messages, 4)),
+        setup_call_cleanup(
+            owned_spawn("mailbox-race", q, receive({stop -> true}), Pid),
+            (numlist(1, 24, Jobs),
+             concurrent_maplist(try_delivery(Pid), Jobs, Outcomes),
+             include(==(accepted), Outcomes, Accepted),
+             assertion(length(Accepted, 4)),
+             node_lifetime:actor_key(Pid, Key),
+             assertion(node_lifetime:mailbox_count(Key, 4))),
+            kill_wait(Pid)),
+        set_setting(node_lifetime:max_mailbox_messages, Old)).
+
+test(mailbox_shards_isolate_colliding_keys) :-
+    findall(Lock-Key,
+            (between(1, 64, I), Key = mailbox_probe(I),
+             node_lifetime:mailbox_store(Key, Lock, _)), Stores),
+    keysort(Stores, Sorted),
+    once(append(_, [Shared-A, Shared-B|_], Sorted)),
+    assertion((member(Other-_, Stores), Other \== Shared)),
+    setup_call_cleanup(
+        (node_lifetime:init_mailbox(A), node_lifetime:init_mailbox(B)),
+        (node_lifetime:delete_mailbox(A),
+         assertion(\+ node_lifetime:mailbox_count(A, _)),
+         assertion(node_lifetime:mailbox_count(B, 0))),
+        (node_lifetime:delete_mailbox(A), node_lifetime:delete_mailbox(B))).
+
+test(failed_enqueue_does_not_charge_mailbox) :-
+    setup_call_cleanup(
+        owned_spawn("mailbox-failure", q, receive({stop -> true}), Pid),
+        (node_lifetime:actor_key(Pid, Key),
+         message_queue_create(Queue),
+         message_queue_destroy(Queue),
+         catch(node_lifetime:deliver_message(Pid, Queue, msg), Error, true),
+         assertion(nonvar(Error)),
+         assertion(Error = error(existence_error(_, _), _)),
+         assertion(node_lifetime:mailbox_count(Key, 0))),
+        kill_wait(Pid)).
+
 test(mailbox_counts_deferred_messages) :-
     setup_call_cleanup(
         (setting(node_lifetime:max_mailbox_messages, Old),

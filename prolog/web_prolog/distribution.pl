@@ -622,15 +622,13 @@ actors:hook_send(Name@Node, Message) :-
     !,
     actors:send_service(Name, Message).
 actors:hook_send(Id@Node, Message) :-
+    !,
     (   node_controller:current_remote_target(Id@Node, _)
-    ;   \+ local_node_url(Node)
-    ),
-    !,
-    remote_actor_send(Node, Id, Message).
-actors:hook_send(Id@Node, Message) :-
-    local_node_url(Node),
-    !,
-    actors:send(Id, Message).
+    ->  remote_actor_send(Node, Id, Message)
+    ;   local_node_url(Node)
+    ->  actors:send(Id, Message)
+    ;   remote_actor_send(Node, Id, Message)
+    ).
 
 % The ordinary actor-term transport carries the private reply envelope
 % without changing target or I/O semantics. Check support on the actual

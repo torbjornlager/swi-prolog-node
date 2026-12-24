@@ -42,6 +42,7 @@ Shared normalization utilities for:
 localhost_node(localhost).
 localhost_node(Node) :-
     atom(Node),
+    atom_length(Node, 9),
     downcase_atom(Node, localhost).
 localhost_node(Node) :-
     string(Node),
@@ -80,6 +81,7 @@ normalize_node_url(Node0, Node) :-
 % Only an empty root path is a spelling variant. Non-root paths, queries,
 % fragments, schemes and authorities retain their exact distinctions.
 node_root_alias(URL, Canonical) :-
+    sub_atom(URL, _, 1, 0, '/'),
     member(Scheme, ['http://','https://','ws://','wss://']),
     atom_concat(Scheme, Rest, URL),
     atom_concat(Authority, '/', Rest), Authority \== '',
@@ -169,10 +171,13 @@ local_node_url(Node0) :-
     localhost_node(Node0),
     !.
 local_node_url(Node0) :-
-    normalize_node_url(Node0, Node),
     self_node_url(Self0),
-    normalize_node_url(Self0, Self),
-    Node == Self.
+    (   atom(Node0), Node0 == Self0
+    ->  true
+    ;   normalize_node_url(Node0, Node),
+        normalize_node_url(Self0, Self),
+        Node == Self
+    ).
 
 
 %!  pid_local(+Pid0, -LocalPid) is semidet.

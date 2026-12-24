@@ -41,6 +41,20 @@ checked(Goal) :- node_sandbox:sandbox_check_goal_in_module(actor,test_spawn_sour
 
 :- begin_tests(spawn_source_validation).
 
+test(single_source_is_normalized_only_at_load_time,
+     [throws(error(type_error(list,invalid),_))]) :-
+    Options = [link(false),src_predicates(invalid),monitor(true)],
+    % The malformed list is a sentinel for eager predicate serialization.
+    catch(isolation:merge_supplied_sources(Options, user, Merged), _, fail),
+    assertion(Merged == Options),
+    isolation:source_options(Merged, user, _).
+
+test(interleaved_sources_preserve_order) :-
+    Options = [link(false),src_text("a."),monitor(true),src_text("b.")],
+    isolation:merge_supplied_sources(Options, user, Merged),
+    assertion(Merged == [link(false),src_text("a.\nb."),monitor(true)]).
+
+
 test(invalid_options_never_fetch,
      [forall((member(Mode,[blacklist,whitelist]),
               member(Invalid,[unknown(probe),link(maybe),monitor(1),node(42)])))]) :-

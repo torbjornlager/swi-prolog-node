@@ -29,6 +29,22 @@ representation(codes,URI,Codes) :- atom_codes(URI,Codes).
 no_requests(Q) :- assertion(\+thread_get_message(Q,_,[timeout(0)])).
 :- use_module(library(uri)).
 :- begin_tests(uri_options).
+test(local_address_spellings) :-
+    pid_utils:self_node_url(Self),
+    atom_string(Self, Text),
+    atom_codes(Self, Codes),
+    forall(member(Address, [Self, Text, Codes, 'LOCALHOST', "LocalHost"]),
+           assertion(pid_utils:local_node_url(Address))).
+
+test(only_empty_root_paths_are_aliases) :-
+    forall(member(Scheme, [http,https,ws,wss]),
+           (atomic_list_concat([Scheme,'://example.test'], Origin),
+            atom_concat(Origin, '/', Root),
+            assertion(pid_utils:normalize_node_url(Root, Origin)),
+            forall(member(Suffix, ['/path/', '/?x=/', '/#/', '//']),
+                   (atom_concat(Origin, Suffix, URL),
+                    assertion(pid_utils:normalize_node_url(URL, URL)))))).
+
 test(advertised_origin,
      [forall(member(origin(Scheme,Host,Port,Expected),
                     [origin(http,localhost,80,'http://localhost'),

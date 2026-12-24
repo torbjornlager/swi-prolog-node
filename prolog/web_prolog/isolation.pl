@@ -324,6 +324,10 @@ prepare_actor_module(Module, GoalModule, Options) :-
 %   are joined into a single src_text at the position of the first. Runtime
 %   preludes are added afterwards and stay separate.
 merge_supplied_sources(Options0, SourceModule, Options) :-
+    % Normalizing src_predicates decompiles and serializes the predicates.
+    % Leave a single source for the ordinary load pass after prelude injection.
+    source_tail(Options0, Tail),
+    source_tail(Tail, _),
     source_options(Options0, SourceModule, Sources),
     Sources = [_,_|_],
     !,
@@ -332,6 +336,12 @@ merge_supplied_sources(Options0, SourceModule, Options) :-
     atom_string(Joined0, Joined),
     merge_source_entries(Options0, src_text(Joined), Options).
 merge_supplied_sources(Options, _, Options).
+
+source_tail([Option|Options], Tail) :-
+    (   nonvar(Option), canonical_source_option(Option, _)
+    ->  Tail = Options
+    ;   source_tail(Options, Tail)
+    ).
 
 source_option_text(src_text(Text0), Text) :-
     text_to_string(Text0, Text).

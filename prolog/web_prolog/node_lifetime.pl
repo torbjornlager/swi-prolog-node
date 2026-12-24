@@ -37,7 +37,7 @@ on authenticated node transports; browser-supplied lineage is rejected.
 :- setting(principal_cpu_seconds, number, 30, 'Aggregate subtree CPU seconds per window').
 :- setting(principal_cpu_window, number, 60, 'CPU accounting window in seconds').
 
-:- dynamic actor_owner_row/4, mailbox_count/2, principal_lineage/3, lineage_in_use/2,
+:- dynamic actor_owner_row/4, mailbox_shard/3, principal_lineage/3, lineage_in_use/2,
            delegated_route/3, cpu_sample/2, cpu_account_row/5, cpu_watcher/3.
 :- thread_local owner_context/1, connection_spawn/0.
 :- dynamic lease_active/1, last_account_sweep/1.
@@ -272,7 +272,7 @@ admit_actor(LocalPid, Options) :-
     with_mutex(node_subtree,
         (   check_actor_capacity(Context),
             insert_actor_owner(Key, Context, _),
-            assertz(mailbox_count(Key, 0))
+            init_mailbox(Key)
         )),
     ensure_cpu_watcher(Context).
 admit_actor(LocalPid, Options) :-
@@ -315,23 +315,61 @@ forget_actor(Pid) :-
         (   findall(Context, actor_owner(Key, Context), Contexts),
             charge_actor(Key),
             remove_actor_owners(Key, _),
-            with_mutex(node_mailboxes, retractall(mailbox_count(Key, _))),
+            delete_mailbox(Key),
             retractall(cpu_sample(Key, _))
         )),
     maplist(reclaim_unused_lineage, Contexts).
+
+% Bound the number of mutexes and tries independently of actor churn.
+% Hash collisions only share a lock. Counts use the full canonical pid.
+% Shards live for the process lifetime, so readers can reuse a published
+% pair without taking the initialization lock.
+mailbox_store(Key, Lock, Trie) :-
+    term_hash(Key, Hash),
+    Index is Hash mod 32,
+    (   mailbox_shard(Index, Lock, Trie)
+    ->  true
+    ;   with_mutex(node_mailboxes, ensure_mailbox_shard(Index, Lock, Trie))
+    ).
+
+ensure_mailbox_shard(Index, Lock, Trie) :-
+    (   mailbox_shard(Index, Lock, Trie)
+    ->  true
+    ;   mutex_create(Lock),
+        trie_new(Trie),
+        assertz(mailbox_shard(Index, Lock, Trie))
+    ).
+
+init_mailbox(Key) :-
+    mailbox_store(Key, Lock, Trie),
+    with_mutex(Lock, trie_update(Trie, Key, 0)).
+
+delete_mailbox(Key) :-
+    mailbox_store(Key, Lock, Trie),
+    with_mutex(Lock, ( trie_delete(Trie, Key, _) -> true ; true )).
+
+mailbox_count(Key, N) :-
+    mailbox_store(Key, Lock, Trie),
+    with_mutex(Lock, trie_lookup(Trie, Key, N)).
 
 % The receiver account controls mailbox capacity, even for an owner sender.
 % Reservation and enqueue share a mutex; failed delivery rolls it back.
 deliver_message(Pid, Thread, Message) :-
     actor_key(Pid, Key), actor_owner(Key, ctx(Scope, _, _, _, _)), !,
     (actors:system_delivery -> true; scoped_limit(Scope, max_term_depth, Depth), check_depth(Message, Depth)),
-    with_mutex(node_mailboxes,
+    mailbox_store(Key, Lock, Trie),
+    with_mutex(Lock,
         (   scoped_limit(Scope, max_mailbox_messages, Limit),
-            (mailbox_count(Key, N) -> true; N = 0),
+            % Detached actors may have no entry until their first send.
+            % Do not recreate an entry after concurrent retirement.
+            ( trie_lookup(Trie, Key, N) -> true
+            ; actor_owner(Key, _) -> N = 0
+            ; throw(error(existence_error(thread, Thread), _))
+            ),
             (actors:system_delivery -> true; N < Limit -> true; throw(error(resource_error(mailbox), _))),
-            catch(thread_send_message(Thread, Message), E, throw(E)),
-            retractall(mailbox_count(Key, _)), N1 is N + 1,
-            assertz(mailbox_count(Key, N1))
+            thread_send_message(Thread, Message),
+            N1 is N + 1,
+            trie_update(Trie, Key, N1)
         )).
 
 check_depth(Term, Limit) :-
@@ -353,9 +391,10 @@ within_list_tail(Tail, Depth) :-
 
 message_consumed :-
     actors:self(Self), actor_key(Self, Key),
-    with_mutex(node_mailboxes,
-        (   retract(mailbox_count(Key, N))
-        ->  N1 is max(0, N - 1), assertz(mailbox_count(Key, N1))
+    mailbox_store(Key, Lock, Trie),
+    with_mutex(Lock,
+        (   trie_lookup(Trie, Key, N), N > 0
+        ->  N1 is N - 1, trie_update(Trie, Key, N1)
         ;   true
         )).
 
