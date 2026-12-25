@@ -739,6 +739,27 @@ pid discards stale tagged answers while preserving asynchronous answers and I/O.
 Cancellation, concurrent-client coordination, aliases and browser `io_target/1`
 support remain separate work.
 
+The `swi_text_1` value codec distinguishes `"ab"`, `[a,b]`, `ab` and
+`[97,98]`. Only the first value is an SWI string. Portable source still
+reads `"ab"` as a character list, including inside a supplied `src_text`
+program. The codec applies to serialised goals, options, messages, replies
+and monitor reasons. A statechart receives an ordinary actor message.
+
+Native nodes negotiate `web-prolog-sync-spawn-swi-text-1` on upgrade.
+Older subprotocols retain their original semantics. A native sender rejects
+nested strings on a legacy connection with `representation_error(peer_string)`.
+The browser offers `term_codec:"swi_text_1"` on `transport_hello` and requires
+the same field in `transport_welcome` before dispatch. This capability is
+independent of `answer_terms` and is negotiated again on reconnect.
+
+RPC and promises use `/call` with `term_codec=swi_text_1`, `format=prolog`
+and `wire_goal` in place of `goal`. Existing servers require `goal`, so
+they reject the new request before execution. Each UTF-8 reply starts
+with the Prolog comment `% swi_text_1` followed by LF. The client checks
+this line even when the goal contains no strings, since its answer may
+contain one. A missing acknowledgement never triggers a retry.
+Interactive requests using `goal` retain the ordinary source reader.
+
 Both SWI-WASM runtimes request `answer_terms:true` in the existing browser
 transport hello. Supporting nodes acknowledge `answer_terms:true` and enable the
 existing canonical `term` field for queue-targeted successes and query errors.
@@ -752,7 +773,7 @@ preserving shared and distinct variables, quoted atoms, strings and literal
 terms and are unchanged. I/O, monitor delivery, synchronous correlation and
 connection ownership are unchanged; no new waits or cancellation are added.
 
-Without an acknowledgement, the browser retains its legacy display-field
+Without an `answer_terms` acknowledgement, the browser retains its legacy display-field
 reconstruction and `remote_error(Text)` exception fallback, with their existing
 fidelity limitations. Once canonical answers are negotiated, a missing/nontext
 payload returns `error(Pid,remote_answer_protocol_error(missing_term))`; an

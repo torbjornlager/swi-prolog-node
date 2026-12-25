@@ -14,11 +14,13 @@ with_response(Response, Goal) :-
         http_stop_server(Port, [])).
 
 serve(delay(Seconds), _) :- !,
-    sleep(Seconds), format('Content-type: application/x-prolog~n~nsuccess([ok],false).~n').
+    sleep(Seconds), format('Content-type: application/x-prolog~n~n% swi_text_1~nsuccess([ok],false).~n').
 serve(status_error, _) :- !,
     format('Status: 503 Service Unavailable~nContent-type: text/plain~n~nunavailable~n').
+serve(legacy, _) :- !,
+    format('Content-type: application/x-prolog~n~nsuccess([ok],false).~n').
 serve(Text, _) :-
-    format('Content-type: application/x-prolog~n~n~s',[Text]).
+    format('Content-type: application/x-prolog~n~n% swi_text_1~n~s',[Text]).
 
 with_pending(Ref, Queue, Goal) :-
     setup_call_cleanup(
@@ -50,6 +52,11 @@ put_answer(Ref,Answer) :-
 local_timeout(Answer) :- Answer = local_timeout.
 
 :- begin_tests(promise_yield).
+
+test(reject_unacknowledged_rpc, [throws(error(rpc_error(unsupported_term_codec),_))]) :-
+    with_response(legacy, legacy_rpc).
+
+legacy_rpc(URI) :- rpc(URI, true).
 
 test(success) :- collect("success([a,b],false).",success([a,b],false)).
 test(logical_failure) :- collect("failure.",failure).

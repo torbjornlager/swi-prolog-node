@@ -7,7 +7,7 @@
     abort_inherited_ws_actor_spawn/1
 ]).
 
-:- use_module(text_config, [text_double_quotes/1]).
+:- use_module(wire_text, [value_double_quotes/1]).
 
 /** <module> WebSocket Actor Profile
 
@@ -159,6 +159,7 @@ Architecture per connection:
 :- dynamic ws_actor_owner/2.
 :- dynamic ws_actor_kind/2.
 :- dynamic ws_connection_meta/2.
+:- dynamic ws_typed_terms/1.
 :- dynamic ws_answer_terms/1.        % connection whose peer wants `term` fields
 :- dynamic ws_browser_connection/2.
 :- dynamic ws_browser_monitor/3.
@@ -277,7 +278,7 @@ ws_handler_open(Request, NodePort) :-
         option(input(Input), Request, none),
         http_upgrade_to_websocket(
             ws_main(NodePort, Principal, ClientMeta, AnswerTerms, Input),
-            [subprotocols(['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],
+            [subprotocols(['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],
             Request
         )
     ;   ws_profile_error_reply(Error)
@@ -455,6 +456,9 @@ ws_main_owned(NodePort, Principal, ClientMeta, AnswerTerms, WebSocket) :-
             Namespace = ws_client(NamespaceId),
             put_dict(_{connection_id:NamespaceId}, ClientMeta, ConnectionMeta),
             assertz(ws_connection_meta(Queue, ConnectionMeta)),
+            stream_pair(WebSocket, WSInput, _),
+            ( ws_property(WSInput, subprotocol('web-prolog-sync-spawn-swi-text-1'))
+            -> assertz(ws_typed_terms(Queue)) ; true ),
             (   AnswerTerms == true
             ->  assertz(ws_answer_terms(Queue))
             ;   true
@@ -633,6 +637,8 @@ ws_relay_message(WebSocket, browser_message(BrowserPid, Message)) :-
 ws_relay_message(WebSocket, transport_welcome(Version)) :-
     ws_relay_message(WebSocket, transport_welcome(Version,false)).
 ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms)) :-
+    ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms,_{})).
+ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms,Features)) :-
     ( node_session_events:browser_peer(Peer) -> true ; Peer = false ),
     atom_json_dict(Text, json{
         type:"transport_welcome", browser_trace_peer:Peer,
@@ -641,7 +647,7 @@ ws_relay_message(WebSocket, transport_welcome(Version,AnswerTerms)) :-
         browser_pids:true,
         answer_terms:AnswerTerms,
         version:Version
-    }, [as(string)]),
+    }.put(Features), [as(string)]),
     ws_send(WebSocket, text(Text)).
 
 ws_relay_message(WebSocket, browser_io_request(Ref, Event)) :-
@@ -701,7 +707,7 @@ ws_dispatch(Dict, Queue, Principal, ConnectionMeta) :-
             node_session_events:validate_peer_fields(Dict, Principal),
             node_lifetime:with_wire_context(Dict, Queue, Principal,
                 node_lifetime:with_connection_spawn(
-                    node_ws:ws_action(Command, Dict, Queue, Principal))),
+                    node_ws:dispatch_action(Command, Dict, Queue, Principal))),
             get_time(FinishedAt),
             DurationMs is max(0, round((FinishedAt - StartedAt) * 1000)),
             ignore(
@@ -727,6 +733,12 @@ ws_dispatch(Dict, Queue, Principal, ConnectionMeta) :-
             ),
             throw(Error)
         )
+    ).
+
+dispatch_action(Command, Dict, Queue, Principal) :-
+    ( ws_typed_terms(Queue)
+    -> wire_text:with_value_codec(node_ws:ws_action(Command, Dict, Queue, Principal))
+    ;  ws_action(Command, Dict, Queue, Principal)
     ).
 
 %!  ws_action(+Command, +Dict, +Queue, +Principal) is det.
@@ -800,7 +812,11 @@ ws_action_transport_hello(Dict, Queue) :-
         -> ( ws_answer_terms(Queue) -> true ; assertz(ws_answer_terms(Queue)) )
         ;  true ),
         ( ws_answer_terms(Queue) -> AnswerTerms = true ; AnswerTerms = false ),
-        thread_send_message(Queue, transport_welcome(1,AnswerTerms))
+        ( get_dict(term_codec, Dict, "swi_text_1")
+        -> ( ws_typed_terms(Queue) -> true ; assertz(ws_typed_terms(Queue)) ),
+           thread_send_message(Queue, transport_welcome(1,AnswerTerms,_{term_codec:swi_text_1}))
+        ;  thread_send_message(Queue, transport_welcome(1,AnswerTerms))
+        )
     ;   throw(error(domain_error(browser_actor_transport_version, Version),
                     context(node_ws:ws_action_transport_hello/2,
                             'supported browser actor transport version is 1')))
@@ -878,7 +894,8 @@ ws_action_toplevel_call(Dict, Queue, Principal) :-
     ws_require_owned_session(Queue, Principal, Pid),
     ws_get_term_string(Dict, goal, GoalAtom0),
     session_bindings(Pid, Bindings),
-    expand_dollar_vars(GoalAtom0, Bindings, GoalAtom),
+    ( ws_typed_terms(Queue) -> GoalAtom = GoalAtom0
+    ; expand_dollar_vars(GoalAtom0, Bindings, GoalAtom) ),
     ws_reject_toplevel_call_source(Dict),
     ws_parse_toplevel_call_context(
         Dict, GoalAtom, Goal0, Template0, Offset, Limit, Once
@@ -1372,6 +1389,7 @@ ws_cleanup(Queue, RelayThread, ConnectionMeta) :-
     ),
     retractall(ws_pending_prompt(Queue, _, _)),
     retractall(ws_connection_meta(Queue, _)),
+    retractall(ws_typed_terms(Queue)),
     retractall(ws_answer_terms(Queue)),
     retractall(ws_browser_connection(_, Queue)),
     retractall(ws_browser_pid_scope(Queue)),
@@ -1987,7 +2005,7 @@ ws_parse_enabled_atom(Value, _) :-
 %   and !/2.  The size check is enforced here so that every call site
 %   is protected regardless of how the text was obtained.
 ws_read_term(Field, Text, Term) :-
-    text_double_quotes(TextMode),
+    value_double_quotes(TextMode),
     check_term_text_size(Field, Text),
     read_term_from_atom(Text, Term, [module(node_ws), double_quotes(TextMode)]),
     node_lifetime:check_term(Term).

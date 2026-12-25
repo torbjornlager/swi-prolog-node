@@ -11,7 +11,7 @@
     reify_json_row/2
 ]).
 
-:- use_module(text_config, [text_double_quotes/1]).
+:- use_module(wire_text, [value_double_quotes/1]).
 
 /** <module> Remote Wire Protocol Helpers
 
@@ -74,7 +74,7 @@ goal_template_to_wire_atoms(Goal, Template, GoalAtom, TemplateAtom) :-
 
 %!  ws_json_down_reason(+Dict, -Reason) is semidet.
 ws_json_down_reason(Dict, Reason) :-
-    text_double_quotes(TextMode),
+    value_double_quotes(TextMode),
     get_dict(type, Dict, "down"),
     (   get_dict(reason, Dict, ReasonStr)
     ->  (   catch(term_string(Reason, ReasonStr, [double_quotes(TextMode)]), _, fail)
@@ -131,7 +131,7 @@ ws_json_to_actor_event(Dict, CompoundPid, error(CompoundPid, Error)) :-
     (get_dict(data, Dict, ErrorStr) -> true ; ErrorStr = "Unknown remote error"),
     Error = remote_error(ErrorStr).
 ws_json_to_actor_event(Dict, CompoundPid, output(CompoundPid, Term)) :-
-    text_double_quotes(TextMode),
+    value_double_quotes(TextMode),
     get_dict(type, Dict, "output"),
     !,
     (   get_dict(data, Dict, DataStr)
@@ -188,7 +188,7 @@ event_term(Dict, Term) :-
 
 %!  reify_json_row(+JSONRow, -PrologRow) is det.
 reify_json_row(Str, Term) :-
-    text_double_quotes(TextMode),
+    value_double_quotes(TextMode),
     string(Str),
     !,
     (   catch(term_string(Term, Str, [double_quotes(TextMode)]), _, fail)
@@ -204,7 +204,7 @@ reify_json_row(DictIn, DictOut) :-
 reify_json_row(V, V).
 
 reify_json_pair(K-V, K-VOut) :-
-    text_double_quotes(TextMode),
+    value_double_quotes(TextMode),
     string(V),
     !,
     (   catch(term_string(VOut, V, [double_quotes(TextMode)]), _, fail)

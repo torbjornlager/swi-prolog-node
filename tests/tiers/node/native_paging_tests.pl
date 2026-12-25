@@ -105,7 +105,7 @@ page_reply(Requests, Request) :-
     http_parameters(Request,[offset(Offset,[integer]),limit(Limit,[integer])]),
     thread_send_message(Requests,request(Offset,Limit)),
     page_answer(Offset,Answer),
-    format('Content-type: application/x-prolog~n~n'),
+    format('Content-type: application/x-prolog~n~n% swi_text_1~n'),
     write_canonical(Answer),write('.'),nl.
 
 page_answer(0,success([v(a)],true)) :- !.

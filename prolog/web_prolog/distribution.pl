@@ -80,6 +80,7 @@ Own hooks (multifile, implemented by the node layer in Phase 6):
     hook_command_context/2, hook_remote_actor/1, hook_remote_retired/1, hook_remote_spawn_start/1.
 
 :- dynamic ws_connection/4.
+:- dynamic ws_typed_connection/1.
 :- dynamic ws_sync_connection/1.
 :- dynamic spawn_correlated_queue/1.
 :- dynamic ws_pending_event/3.
@@ -643,7 +644,10 @@ remote_actor_send(Node, Pid, Message) :-
             (remote_connection(Node, Socket, _),
              require_toplevel_correlation(Socket, Node),
              ws_send_json(Node, Socket, Command)))
-    ;   best_effort(remote_send_command(Node, Command))
+    ;   catch(remote_send_command(Node, Command), Error,
+              ( Error = error(representation_error(peer_string),_)
+              -> throw(Error)
+              ;  true ))
     ).
 
 % A caller's actor module is private to this node. The receiver executes the
@@ -712,6 +716,8 @@ safe_remote_kill_send(Node, Pid, ReasonAtom, Command) :-
     catch(remote_send_command(Node, Command), Error1, true),
     (   var(Error1)
     ->  true
+    ;   Error1 = error(representation_error(peer_string),_)
+    ->  log_remote_exit_failure(Node, Pid, ReasonAtom, Error1, true)
     ;   log_remote_exit_failure(Node, Pid, ReasonAtom, Error1, false),
         catch(sleep(0.05), _, true),
         catch(remote_send_command(Node, Command), Error2, true),
@@ -816,10 +822,24 @@ remote_toplevel_local_option(io_target(_)).
 
 %!  ws_send_json(+Node, +WebSocket, +JSONDict) is det.
 ws_send_json(Node, WebSocket, Dict0) :-
+    ( ws_typed_connection(WebSocket) -> true ; check_legacy_fields(Dict0) ),
     (hook_command_context(Dict0, Dict) -> true; Dict = Dict0),
     (hook_peer_command(Node, Dict, JSONDict) -> true; JSONDict = Dict),
     atom_json_dict(Text, JSONDict, [as(string)]),
     ws_send(WebSocket, text(Text)).
+
+% Only legacy connections need this check. A double quote can also
+% occur inside an atom (e.g. XML), so inspect the actual nested value.
+check_legacy_fields(Dict) :-
+    ( member(Key,[message,goal,options,reason]),
+      get_dict(Key, Dict, Text),
+      (atom(Text) ; string(Text)),
+      sub_string(Text, _, _, _, '"'),
+      term_string(Value, Text, [double_quotes(string)]),
+      sub_term(Part, Value), string(Part)
+    -> throw(error(representation_error(peer_string),
+                   context(distribution, 'peer did not negotiate swi_text_1')))
+    ;  true ).
 
 %!  remote_request_spawn(+NodeURL, +Command, -RemotePid) is det.
 %
@@ -865,6 +885,8 @@ destroy_closed_spawn_queue(Queue) :-
        best_effort(message_queue_destroy(Queue))
     ; true).
 
+remote_spawn_error(error(representation_error(peer_string), Context)) :- !,
+    throw(error(representation_error(peer_string), Context)).
 remote_spawn_error(error(remote_spawn_failed(Reason), Context)) :- !,
     throw(error(remote_spawn_failed(Reason), Context)).
 remote_spawn_error(Error) :-
@@ -948,6 +970,15 @@ flush_pending_for_pid(NodeURL, RemotePid) :-
            remote_per_pid_dispatch(NodeURL, Dict)).
 
 
+decode_actor_event(Dict, Pid, Event) :-
+    decode_event(Dict, remote_protocol:ws_json_to_actor_event(Dict, Pid, Event)).
+
+decode_event(Dict, Goal) :-
+    ( get_dict(typed_values, Dict, true)
+    -> wire_text:with_value_codec(Goal)
+    ;  call(Goal)
+    ).
+
 %!  remote_per_pid_dispatch(+NodeURL, +Dict) is det.
 %
 %   Per-pid dispatch shared by remote_ws_dispatch/3 (the inline
@@ -961,7 +992,7 @@ remote_per_pid_dispatch(NodeURL, Dict) :-
         ;   ws_json_is_io_output(Dict)
         ->  true        % legacy peer compatibility; current peers suppress at origin
         ;   node_controller:current_remote_target(CompoundPid, Target),
-            ws_json_to_actor_event(Dict, CompoundPid, Event)
+            decode_actor_event(Dict, CompoundPid, Event)
         ->  send(Target, Event)
         ;   true
         )
@@ -994,10 +1025,13 @@ remote_connection_locked(NodeURL, Socket, SpawnQueue) :-
         % Read the stream property before the reader owns its input lock.
         stream_pair(Socket, Input, _),
         (ws_property(Input, subprotocol(Protocol)),
-         memberchk(Protocol,['web-prolog-sync-spawn-v1','web-prolog-sync-v1'])
+         memberchk(Protocol,['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1','web-prolog-sync-v1'])
         -> assertz(ws_sync_connection(Socket)) ; true),
+        (ws_property(Input,subprotocol('web-prolog-sync-spawn-swi-text-1'))
+        -> assertz(ws_typed_connection(Socket)) ; true),
         message_queue_create(SpawnQueue),
-        (ws_property(Input,subprotocol('web-prolog-sync-spawn-v1'))
+        (ws_property(Input,subprotocol(Selected)),
+         memberchk(Selected,['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1'])
         -> assertz(spawn_correlated_queue(SpawnQueue)) ; true),
         %  The node layer wraps the reader goal with its logging scope
         %  through hook_connection_context/2.  Module-qualified so the
@@ -1015,7 +1049,7 @@ remote_connection_locked(NodeURL, Socket, SpawnQueue) :-
 
 
 internal_transport_ws_options([
-    subprotocols(['web-prolog-sync-spawn-v1','web-prolog-sync-v1']),
+    subprotocols(['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1','web-prolog-sync-v1']),
     request_header('X-Web-Prolog-User'=PrincipalId),
     request_header('X-Web-Prolog-Capabilities'=CapabilityHeader),
     request_header('X-Web-Prolog-Protocol'=ProtocolVersion)
@@ -1039,7 +1073,7 @@ remote_drop_connection_locked(NodeURL) :-
         forall(retract(pending_io_request(NodeURL, _, Queue)),
                thread_send_message(Queue, "connection_closed"))),
     forall(retract(ws_connection(NodeURL, Socket, _Reader, SpawnQueue)),
-           ( retractall(ws_sync_connection(Socket)),
+           ( retractall(ws_typed_connection(Socket)), retractall(ws_sync_connection(Socket)),
              % A failed close handshake must not skip local resource cleanup.
              ignore(best_effort(ws_close(Socket, 1000, "done"))),
              close_spawn_queue(SpawnQueue)
@@ -1059,7 +1093,9 @@ remote_ws_read_loop(NodeURL, Socket, SpawnQueue) :-
     ->  true
     ;   Frame.opcode == text,
         best_effort_fail(atom_json_dict(Frame.data, Dict, []))
-    ->  remote_ws_dispatch(NodeURL, SpawnQueue, Dict),
+    ->  ( ws_typed_connection(Socket) -> Event = Dict.put(typed_values,true)
+        ; Event = Dict.put(typed_values,false) ),
+        remote_ws_dispatch(NodeURL, SpawnQueue, Event),
         remote_ws_read_loop(NodeURL, Socket, SpawnQueue)
     ;   remote_ws_read_loop(NodeURL, Socket, SpawnQueue)
     ).
@@ -1116,7 +1152,7 @@ remote_ws_dispatch(NodeURL, SpawnQueue, Dict) :-
         remote_event_pid(Dict, RemotePid),
         CompoundPid = RemotePid@NodeURL,
         node_controller:current_remote_target(CompoundPid, Target)
-    ->  ( ws_json_to_actor_event(Dict, CompoundPid, Event) -> send(Target, Event)
+    ->  ( decode_actor_event(Dict, CompoundPid, Event) -> send(Target, Event)
         ; true
         )
     ;   remote_event_pid(Dict, RemotePid)
@@ -1148,7 +1184,7 @@ remote_event_pid(Dict, RemotePid) :-
 %   deliver down/3 messages to each watcher.  Draining both tables
 %   atomically prevents double delivery of the same down events.
 deliver_remote_down_via_controller(CompoundPid, Dict) :-
-    (   ws_json_down_reason(Dict, Reason)
+    (   decode_event(Dict, remote_protocol:ws_json_down_reason(Dict, Reason))
     ->  true
     ;   Reason = unknown
     ),

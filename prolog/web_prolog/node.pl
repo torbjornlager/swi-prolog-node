@@ -478,7 +478,19 @@ with_ip_gate(Request, Goal) :-
     ;   call(Goal)
     ).
 
+% A legacy endpoint requires goal= and thus cannot execute a typed request.
 node_controller_isobase_1(Request) :-
+    select(search(Params), Request, Rest),
+    select(wire_goal=Goal, Params, Other), !,
+    ( memberchk(term_codec=swi_text_1, Other), memberchk(format=prolog, Other),
+      \+ memberchk(goal=_, Other)
+    -> wire_text:with_value_codec(node:isobase_call([search([goal=Goal|Other])|Rest]))
+    ;  domain_error(typed_call, Params)
+    ).
+node_controller_isobase_1(Request) :-
+    isobase_call(Request).
+
+isobase_call(Request) :-
     request_principal(Request, Principal),
     http_parameters(Request, [
         format(Format, [atom, default(json)])

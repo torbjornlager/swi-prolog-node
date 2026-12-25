@@ -695,7 +695,7 @@ test(remote_toplevel_answers_keep_exact_terms,
         [node_spec(b, [profile(actor), auth(open)])],
         (   remote_only_actor_url(URLB),
             toplevel_spawn(Pid, [node(URLB), session(true)]),
-            toplevel_call(Pid, T = f(X, X, '$VAR'(1), "s", 'a b',
+            toplevel_call(Pid, T = f(X, X, '$VAR'(1), pair("s",[s]), 'a b',
                                      '€', nested('漢字','😀'), _),
                           [template(T)]),
             receive({ success(Pid, [Row], false) -> true },
@@ -726,13 +726,13 @@ test(remote_toplevel_answers_keep_exact_terms,
         )).
 
 
-test(remote_toplevel_answers_keep_portable_chars,
+test(remote_toplevel_answers_keep_both_text_types,
      [condition(text_config:text_double_quotes(chars)),setup(flush_mailbox), Result == ok]) :-
-    with_lifecycle_nodes(remote_toplevel_answers_keep_portable_chars,
+    with_lifecycle_nodes(remote_toplevel_answers_keep_both_text_types,
         [node_spec(b, [profile(actor), auth(open)])],
         (   remote_only_actor_url(URLB),
             toplevel_spawn(Pid, [node(URLB), session(true)]),
-            toplevel_call(Pid, T = f(X, X, '$VAR'(1), "s", 'a b',
+            toplevel_call(Pid, T = f(X, X, '$VAR'(1), pair("s",[s]), 'a b',
                                      '€', nested('漢字','😀'), _),
                           [template(T)]),
             receive({ success(Pid, [Row], false) -> true },
@@ -741,7 +741,7 @@ test(remote_toplevel_answers_keep_portable_chars,
             assertion(A == B),
             assertion(A \== C),
             assertion(V == '$VAR'(1)),
-            assertion(S == [s]),
+            assertion(S == pair("s",[s])),
             assertion(Q == 'a b'),
             assertion(Euro == '€'),
             assertion(Nested == nested('漢字','😀')),
@@ -760,6 +760,22 @@ test(remote_toplevel_answers_keep_portable_chars,
             assertion(subsumes_term(error(representation_error(constraints), _), E2)),
             toplevel_halt(Pid, _),
             Result = ok
+        )).
+
+test(typed_statechart_event, [setup(flush_mailbox)]) :-
+    with_lifecycle_nodes(typed_statechart_event,
+        [node_spec(b, [profile(actor), auth(open), sandbox(blacklist)])],
+        ( remote_only_actor_url(URL),
+          XML = '<statechart version="0.2" initial="s"><state id="s"><go on="probe(To,pair(S,L))" if="string(S),string_chars(S,L)">send(To,pair(S,L))</go></state></statechart>',
+          lifecycle_spawn(
+              ( statechart_spawn(C,[src_text(XML),trace(false)]), self(Me),
+                receive({event(E) -> send(C,probe(Me,E))}),
+                receive({pair(S,L) -> exit(pair(S,L))},
+                        [timeout(3),on_timeout(exit(missed))])
+              ), Pid, [node(URL), monitor(true)]),
+          send(Pid,event(pair("ab",[a,b]))),
+          receive({down(Pid,_,Why) -> assertion(Why == pair("ab",[a,b]))},
+                  [timeout(5),on_timeout(throw(no_answer))])
         )).
 
 :- end_tests(cross_node_lifecycle).

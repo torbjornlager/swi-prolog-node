@@ -17,7 +17,7 @@ Response writers and JSON/error encoding helpers used by `node.pl`.
 :- use_module(rpc, [text_to_string/2]).
 :- use_module(node_runtime_state, [current_node_url/1]).
 :- use_module(term_display, [term_to_display_string/3]).
-:- use_module(wire_text, [check_portable_wire_term/1]).
+:- use_module(wire_text, [check_portable_wire_term/1, typed_values/0]).
 :- use_module(pid_utils, [
     canonical_pid/2,
     normalize_node_url/2,
@@ -33,6 +33,7 @@ respond_with_answer(Format, Answer0) :-
 respond_with_portable_answer(prolog, Answer) :-
     !,
     format('Content-type: text/plain; charset=UTF-8~n~n'),
+    ( typed_values -> format('% swi_text_1~n') ; true ),
     write_term(Answer, [
         quoted(true),
         ignore_ops(true),

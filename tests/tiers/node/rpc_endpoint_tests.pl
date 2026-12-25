@@ -18,15 +18,15 @@ with_peers(Logical, Endpoint, Goal) :-
          format(atom(Endpoint),'http://localhost:~d',[PrivatePort]),call(Goal)),
         http_stop_server(PrivatePort,[])),http_stop_server(PublicPort,[])).
 unavailable(_) :-
-    format('Content-type: application/x-prolog~n~n'),
+    format('Content-type: application/x-prolog~n~n% swi_text_1~n'),
     write_canonical(error(error(resource_error(time),fixture_public_route))),write('.'),nl.
 backend(Request) :-
-    http_parameters(Request,[offset(Offset,[integer]),limit(Limit,[default('none')]),goal(Goal,[])]),
+    http_parameters(Request,[offset(Offset,[integer]),limit(Limit,[default('none')]),wire_goal(Goal,[]),term_codec(swi_text_1,[])]),
     (sub_atom(Goal,_,_,_,'remote_error') -> Answer=error(error(resource_error(time),fixture_backend))
     ;Offset=:=1 -> Answer=success([v(aristotle)],false)
     ;Limit=='1' -> Answer=success([v(plato)],true)
     ;Answer=success([v(plato),v(aristotle)],false)),
-    format('Content-type: application/x-prolog~n~n'),write_canonical(Answer),write('.'),nl.
+    format('Content-type: application/x-prolog~n~n% swi_text_1~n'),write_canonical(Answer),write('.'),nl.
 
 :- begin_tests(rpc_endpoints).
 test(unconfigured_transport_unchanged) :-

@@ -4,6 +4,9 @@
     term_to_wire_text/2,        % @Term, -Atom
     terms_to_wire_texts/2,      % @Terms, -Atoms
     wire_text_to_term/2,        % +Text, -Term
+    with_value_codec/1,
+    typed_values/0,
+    value_double_quotes/1,
     wire_read_options/1         % -Options
 ]).
 
@@ -27,11 +30,9 @@ The text is
   - written with explicit variable names, so terms written together share
     their variables when they are read back together.
 
-It is read with the portable character-list language convention. Native SWI
-string identity is not a portable wire guarantee; library boundaries convert
-text explicitly. A conformance suite
-compares the decoded terms, not this text; the text is how this node meets
-the contract.
+Legacy readers use the source language's double-quote convention.
+Under swi_text_1 a double-quoted value is an SWI string and [a,b]
+is a character list. Source loaders keep their own quote convention.
 */
 
 %!  term_to_wire_text(@Term, -Atom) is det.
@@ -95,7 +96,17 @@ wire_variable_names([Var|Vars], N, [Name=Var|Names]) :-
 %
 %   Reader options for term text received from another node or a client.
 wire_read_options([double_quotes(TextMode)]) :-
-    text_double_quotes(TextMode).
+    value_double_quotes(TextMode).
+
+% Scope the wire syntax to this dispatch. Source loaders still consult text_config.
+:- meta_predicate with_value_codec(0).
+:- thread_local typed_values/0.
+
+with_value_codec(Goal) :-
+    setup_call_cleanup(asserta(typed_values, Ref), Goal, erase(Ref)).
+
+value_double_quotes(Mode) :-
+    ( typed_values -> Mode = string ; text_double_quotes(Mode) ).
 
 %!  wire_text_to_term(+Text, -Term) is det.
 wire_text_to_term(Text, Term) :-

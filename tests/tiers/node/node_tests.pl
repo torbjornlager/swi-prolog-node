@@ -10151,9 +10151,9 @@ test(double_quotes_fixed_as_string_on_the_wire,
 
 % The opt-in reader has its own exact assertions. Keep the native default
 % tests above/below unchanged rather than silently weakening their contract.
-test(double_quotes_fixed_as_chars_on_the_wire,
+test(portable_source_and_typed_rpc_values,
      [condition(text_config:text_double_quotes(chars)),
-      true((GoalChars == true, AnswerValue == [a,b], SourceChars == true))]) :-
+      true((GoalChars == true, AnswerValue == "ab", SourceChars == true))]) :-
     current_prolog_flag(double_quotes, Old),
     setup_call_cleanup(
         set_prolog_flag(double_quotes, codes),
@@ -10181,9 +10181,21 @@ test(rpc_term_text_is_canonical,
     with_node_server(URI,
         rpc(URI, X = f('$VAR'(1), "s", 'a b', {x}, -(1), (a ===> b), d5_secret))).
 
-test(rpc_term_text_is_canonical_chars,
+test(typed_rpc_and_promise) :-
+    with_node_server(URI,
+        ( Value = payload("ab", [a,b], ab, [97,98], "", [], "π😀", 'a"b', d{x:"a\"b"}),
+          rpc(URI, X = Value),
+          assertion(X == Value),
+          promise(URI, Y = Value, Ref, [template(pair(Y,Y))]),
+          yield(Ref, success([Pair],false)),
+          assertion(Pair == pair(Value,Value)),
+          rpc(URI, atom_string(ab,Generated)),
+          assertion(Generated == "ab")
+        )).
+
+test(rpc_term_text_preserves_native_strings,
      [condition(text_config:text_double_quotes(chars)),
-      true(X == f('$VAR'(1), [s], 'a b', {x}, -(1), (a ===> b), d5_secret))]) :-
+      true(X == f('$VAR'(1), "s", 'a b', {x}, -(1), (a ===> b), d5_secret))]) :-
     with_node_server(URI,
         rpc(URI, X = f('$VAR'(1), "s", 'a b', {x}, -(1), (a ===> b), d5_secret))).
 

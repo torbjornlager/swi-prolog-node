@@ -16,7 +16,7 @@ with_endpoint(URI, Requests, Goal) :-
 
 reply(Requests, Request) :-
     thread_send_message(Requests, Request),
-    format('Content-type: application/x-prolog~n~nsuccess([v(a),v(b)],false).~n').
+    format('Content-type: application/x-prolog~n~n% swi_text_1~nsuccess([v(a),v(b)],false).~n').
 
 with_answer(Ref, Goal) :-
     setup_call_cleanup(

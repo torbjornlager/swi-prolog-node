@@ -51,7 +51,7 @@ client namespaces or stateless HTTP identities; standalone use remains shared.
 :- use_module(library(time), [call_with_time_limit/3]).
 :- use_module(library(debug)).
 :- use_module(source_utils, [uri_atom/2]).
-:- use_module(wire_text, [terms_to_wire_texts/2, wire_read_options/1]).
+:- use_module(wire_text, [terms_to_wire_texts/2]).
 
 solution_limit(Options, Limit) :-
     ( option(limit(Limit), Options) -> must_be(positive_integer, Limit)
@@ -235,8 +235,11 @@ http_read_answer_(URI, Options, Answer) :-
     call_cleanup(
         (   http_open(URI, Stream, Options),
             nb_setarg(1, Holder, Stream),
-            wire_read_options(ReadOptions),
-            read_term(Stream, Answer, ReadOptions)
+            set_stream(Stream, encoding(utf8)),
+            read_string(Stream, 13, Marker),
+            ( Marker == "% swi_text_1\n" -> true
+            ; throw(error(rpc_error(unsupported_term_codec),_)) ),
+            read_term(Stream, Answer, [double_quotes(string)])
         ),
         close_held_stream(Holder)).
 
@@ -267,7 +270,7 @@ rpc(error(Error), _, _, _, _, _, _, _, _, _, _) :- throw(Error).
 %!                    +LoadText, +RemoteTimeout, +Once, -Search) is det.
 rpc_search_params(GoalAtom, TemplateAtom, Offset, Limit,
                   LoadText, RemoteTimeout, Once, Search) :-
-    Search0 = [goal=GoalAtom, template=TemplateAtom,
+    Search0 = [term_codec=swi_text_1, wire_goal=GoalAtom, template=TemplateAtom,
                offset=Offset, format=prolog],
     append_optional_param(Search0, limit, Limit, SearchLimit),
     append_optional_param(SearchLimit, src_text, LoadText, Search1),

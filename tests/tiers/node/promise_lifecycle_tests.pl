@@ -41,7 +41,7 @@ with_server(URI, Events, Gate, Goal) :-
         message_queue_destroy(Gate)),message_queue_destroy(Events)).
 serve(Events, Gate, _) :-
     thread_send_message(Events,request_started),thread_get_message(Gate,reply),
-    catch(format('Content-type: application/x-prolog~n~nsuccess([ok],false).~n'),_,true).
+    catch(format('Content-type: application/x-prolog~n~n% swi_text_1~nsuccess([ok],false).~n'),_,true).
 resources(Ref,Key,Q,W,T) :-
     rpc:promise_queue_key(Ref,Key),
     with_mutex(promise_lifecycle,rpc:promise_state(Key,Q,Worker,Timer,_,_,_)),

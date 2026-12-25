@@ -18,6 +18,7 @@ with_endpoint(URI,Q,Goal) :-
 reply(Q,Request) :-
     thread_send_message(Q,request(Request)),memberchk(path(Path),Request),
     format('Content-type: application/x-prolog; charset=UTF-8~n~n'),
+    (Path=='/source' -> true ; format('% swi_text_1~n')),
     (Path=='/source' -> writeln('uri_fact(ok).')
     ; memberchk(search(Params),Request),memberchk(template=Template,Params),
       sub_atom(Template,_,5,_,'pair(') -> writeln('success([pair(ok,ok)],false).')
