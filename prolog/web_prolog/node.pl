@@ -313,7 +313,9 @@ node_controller_root_1 :-
 
 
 with_request_node_context(Request, Goal) :-
-    with_node_request_context(Request, with_http_identity(Request, Goal)).
+    text_config:request_language(Request, Language),
+    text_config:with_language(Language,
+        node:with_node_request_context(Request, with_http_identity(Request, Goal))).
 
 %!  shared_db(-Source:string) is det.
 %
@@ -1667,6 +1669,7 @@ node_info_page_1(Request) :-
     Info = json{
         statechart_inspection:Inspection,
         session_actor_events:SessionEvents,
+        studio_languages:[portable,swi],
         self_url:SelfURL,
         implementation:Implementation,
         version:Version,

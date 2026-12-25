@@ -198,6 +198,7 @@ call actors/1 or whereis/2, but it must not use the actor primitives
 (send, receive, spawn, exit) itself.
 */
 
+:- use_module(text_config, []).
 :- use_module(library(debug)).
 :- use_module(library(crypto)).
 :- use_module(library(apply), [foldl/4]).
@@ -848,6 +849,12 @@ startup_exit_signal(Pid, unwind(abort)) :-
     exit_reason(Pid, _).
 
 local_actor_start_goal(Self, LocalPid, Goal, EffectiveOptions, StartGoal) :-
+    ( text_config:text_double_quotes(string)
+    -> StartGoal = text_config:with_language(swi, Wrapped)
+    ;  StartGoal = Wrapped ),
+    actor_start_context(Self, LocalPid, Goal, EffectiveOptions, Wrapped).
+
+actor_start_context(Self, LocalPid, Goal, EffectiveOptions, StartGoal) :-
     %  Module-qualified so hook_spawn_context wrappers built in other
     %  modules cannot strand start/4 in a foreign calling context.
     StartGoal0 = actors:start(Self, LocalPid, Goal, EffectiveOptions),

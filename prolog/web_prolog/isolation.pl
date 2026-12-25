@@ -433,7 +433,7 @@ shadowing_empty_dynamic(Module, SharedModule, Name, Arity) :-
 import_actor_api(Module) :-
     module_property(standard_library,exports(PIs)),
     forall(member(PI,PIs), @(import(standard_library:PI), Module)),
-    @(import(integer_relations:succ/2), Module),
+    ( text_config:text_double_quotes(chars) -> @(import(integer_relations:succ/2), Module) ; true ),
     ActorModule = actors,
     (   current_module(ActorModule)
     ->  add_import_module(Module, ActorModule, start)

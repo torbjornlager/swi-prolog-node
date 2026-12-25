@@ -276,8 +276,9 @@ ws_handler_open(Request, NodePort) :-
     ->  request_client_meta(Request, Principal, ClientMeta),
         peer_answer_terms(Request, AnswerTerms),
         option(input(Input), Request, none),
+        text_config:request_language(Request, Language),
         http_upgrade_to_websocket(
-            ws_main(NodePort, Principal, ClientMeta, AnswerTerms, Input),
+            ws_language_main(Language, NodePort, Principal, ClientMeta, AnswerTerms, Input),
             [subprotocols(['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],
             Request
         )
@@ -429,6 +430,10 @@ peer_answer_terms(Request, true) :-
     memberchk(x_web_prolog_protocol(_), Request),
     !.
 peer_answer_terms(_, false).
+
+ws_language_main(Language, Port, Principal, Meta, Answers, Input, Socket) :-
+    text_config:with_language(Language,
+        node_ws:ws_main(Port, Principal, Meta, Answers, Input, Socket)).
 
 %!  ws_main(+NodePort, +Principal, +ClientMeta, +AnswerTerms, +Input, +WebSocket) is det.
 %
