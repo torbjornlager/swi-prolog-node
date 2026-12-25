@@ -4,6 +4,7 @@
     parse_call_options_context/9
 ]).
 
+:- use_module(text_config, [text_double_quotes/1]).
 :- use_module(wire_text, [value_double_quotes/1]).
 
 /** <module> Node Call Request Parsing
@@ -81,7 +82,8 @@ call_parameter_specs(GoalAtom, TemplateAtom0, Offset, Limit, Format, SrcText,
 parse_call_context(GoalAtom, TemplateAtom0, Format, Once0, RequestedTimeout0,
                    Goal, Template, Once, RequestedTimeout) :-
     template_atom(TemplateAtom0, GoalAtom, TemplateAtom),
-    parse_goal_template(GoalAtom, TemplateAtom, Goal, Template0, Bindings),
+    parse_goal_template(GoalAtom, TemplateAtom, Parsed, Template0, Bindings),
+    terminal_goal(Parsed, Goal),
     fix_template(Format, Goal, Template0, Bindings, Template),
     normalize_once(Once0, Once),
     normalize_requested_timeout(RequestedTimeout0, RequestedTimeout).
@@ -98,12 +100,13 @@ parse_call_options_context(GoalAtom, OptionsAtom, Goal, Template,
                            Offset, Limit, Once, RequestedTimeout, Options) :-
     value_double_quotes(TextMode),
     atomic_list_concat(['(', GoalAtom, ')+(', OptionsAtom, ')'], CallAtom),
-    read_term_from_atom(CallAtom, Goal+Options0,
+    read_term_from_atom(CallAtom, Parsed+Options0,
                         [ module(actor),
                           double_quotes(TextMode),
                           variable_names(Bindings)
                         ]),
-    check_term(Goal+Options0),
+    check_term(Parsed+Options0),
+    terminal_goal(Parsed, Goal),
     must_be(list, Options0),
     maplist(validate_call_option, Options0),
     option(template(Template0), Options0, Goal),
@@ -122,6 +125,18 @@ parse_call_options_context(GoalAtom, OptionsAtom, Goal, Template,
     normalize_once(Once0, Once),
     RequestedTimeout = none,
     Options = Options0.
+
+% Reading a query does not expand SWI dict access as compilation does.
+% Expand before policy checks, keeping the original answer variables.
+terminal_goal(Parsed, Goal) :-
+    (   text_double_quotes(string),
+        acyclic_term(Parsed),
+        sub_term(Sub, Parsed),
+        compound(Sub), compound_name_arity(Sub, '.', 2)
+    ->  expand_goal(Parsed, Goal),
+        check_term(Goal)
+    ;   Goal = Parsed
+    ).
 
 validate_call_option(Option) :-
     allowed_call_option(Option),
