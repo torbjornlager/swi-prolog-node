@@ -296,6 +296,7 @@ LAYERS = {
     _WP + "control_guard.pl": 1,
     _WP + "isolation.pl": 1,
     _WP + "integer_relations.pl": 0,
+    _WP + "portable_reader.pl": 0,
     _WP + "standard_library.pl": 0,
     _WP + "worker_cleanup.pl": 1,
     _WP + "worker_stack_policy.pl": 1,

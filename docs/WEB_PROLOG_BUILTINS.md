@@ -192,8 +192,8 @@ constructs: `[]//0`, `'.'//2`, `(',')//2`, `(;)//2`, `('|')//2`, `{}//1`,
 Local extension currently available as a built-in in this environment:
 `crypto_data_hash/3`.
 
-Prologue items proposed in standards discussions but not currently present as
-such in this runtime:
+Additional predicates supplied by the Web Prolog standard library in both
+language modes include
 `maplist/6..8`, `countall/2`.
 
 ---

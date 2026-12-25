@@ -129,8 +129,11 @@ parse_call_options_context(GoalAtom, OptionsAtom, Goal, Template,
 % Reading a query does not expand SWI dict access as compilation does.
 % Expand before policy checks, keeping the original answer variables.
 terminal_goal(Parsed, Goal) :-
-    (   text_double_quotes(string),
-        acyclic_term(Parsed),
+    text_double_quotes(Mode),
+    (   Mode == chars, acyclic_term(Parsed),
+        sub_term(Term, Parsed), compound(Term), compound_name_arity(Term, _, 0)
+    ->  throw(error(representation_error(portable_term), _))
+    ;   Mode == string, acyclic_term(Parsed),
         sub_term(Sub, Parsed),
         compound(Sub), compound_name_arity(Sub, '.', 2)
     ->  expand_goal(Parsed, Goal),

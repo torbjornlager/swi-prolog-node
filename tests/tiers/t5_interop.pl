@@ -14,7 +14,8 @@
     (see materialize_demonstrator/1); no historical Git ancestry is required.
 
     Covered here (client->server direction):
-      - rpc/2-3 solutions and transparent paging over /call,
+      - typed RPC and promise rejection by a client of the legacy peer,
+      - solutions and transparent paging over the current HTTP listener,
       - promise/3-4 + yield/2,
       - remote spawn over /ws: completion down, exit/2 with a custom
         reason, one-way send/2 driving a remote receive,
@@ -256,21 +257,34 @@ test(fixture_extracts_node_and_license) :-
    cleanup(ensure_mailbox_empty)
 ]).
 
-test(rpc_solutions, Xs == [a, b, c]) :-
+% The archived demonstrator cannot acknowledge swi_text_1. Never
+% retry a submitted goal under a different reader.
+test(legacy_rpc_codec, [throws(error(rpc_error(unsupported_term_codec),_))]) :-
    node_url(URL),
+   rpc(URL, member(_, [a,b,c])).
+
+test(legacy_promise_codec) :-
+   node_url(URL),
+   promise(URL, member(X,[1,2,3]), Ref, [template(X)]),
+   yield(Ref, Msg),
+   assertion(Msg = error(error(rpc_error(unsupported_term_codec),_))).
+
+% Keep the success, paging and once assertions on the current /call.
+test(rpc_solutions, Xs == [a, b, c]) :-
+   t5_local_url(URL),
    findall(X, rpc(URL, member(X, [a, b, c])), Xs).
 
 test(rpc_paging_across_requests, Ns == [1, 2, 3, 4, 5]) :-
-   node_url(URL),
+   t5_local_url(URL),
    findall(N, rpc(URL, between(1, 5, N), [limit(2)]), Ns).
 
 test(rpc_once, X == 1) :-
-   node_url(URL),
+   t5_local_url(URL),
    rpc(URL, between(1, 5, X), [once(true)]),
    !.
 
 test(promise_yield, Rows == [1, 2, 3]) :-
-   node_url(URL),
+   t5_local_url(URL),
    promise(URL, member(X, [1, 2, 3]), Ref, [template(X)]),
    yield(Ref, Msg),
    Msg = success(Rows, _).

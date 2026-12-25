@@ -92,11 +92,11 @@ Primary basis:
 | `src_list/1`, `src_predicates/1` | option only | Source-loading options for spawns, toplevel creation/calls, nested spawns, and similar paths. They are normalized into source text before loading. |
 | `src_uri/1` | option only | Source-loading option, not an ordinary goal. In unrestricted nodes it can still load local files, `file://` URIs, HTTP(S), and node-relative URIs. Nodes can now narrow this with `load_uri_allowed_origins([...])`, which blocks local paths and non-allowlisted origins. |
 
-## Proposed but Not Current
+## Web Prolog Standard Library
 
 | Item(s) | Status | Notes |
 | --- | --- | --- |
-| `maplist/6-8`, `countall/2` | no | Mentioned as proposed prologue items, but not currently present as such in this runtime. |
+| `maplist/6-8`, `countall/2` | yes | Verified in native ACTOR and browser sessions in both language modes. |
 
 ## Main Verified Mismatches vs the Catalog
 

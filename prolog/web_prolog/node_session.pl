@@ -159,9 +159,10 @@ rewrite_isotope_goal(Module:Goal0, Module:Goal) :-
 rewrite_isotope_goal(Term0, Term) :-
     compound(Term0),
     !,
-    Term0 =.. [F|Args0],
+    % Unlike =../2, preserve the distinction between f and f().
+    compound_name_arguments(Term0, F, Args0),
     maplist(rewrite_isotope_goal, Args0, Args),
-    Term =.. [F|Args].
+    compound_name_arguments(Term, F, Args).
 rewrite_isotope_goal(Term, Term).
 
 

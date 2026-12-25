@@ -75,6 +75,7 @@ actor-coupled.
 */
 
 :- use_module(integer_relations, []).
+:- use_module(portable_reader, []).
 :- use_module(standard_library, []).
 :- use_module(library(modules)).
 
@@ -433,7 +434,12 @@ shadowing_empty_dynamic(Module, SharedModule, Name, Arity) :-
 import_actor_api(Module) :-
     module_property(standard_library,exports(PIs)),
     forall(member(PI,PIs), @(import(standard_library:PI), Module)),
-    ( text_config:text_double_quotes(chars) -> @(import(integer_relations:succ/2), Module) ; true ),
+    ( text_config:text_double_quotes(chars)
+    -> @(import(integer_relations:succ/2), Module),
+       @(import(portable_reader:term_string/2), Module),
+       @(import(portable_reader:term_string/3), Module)
+    ;  true
+    ),
     ActorModule = actors,
     (   current_module(ActorModule)
     ->  add_import_module(Module, ActorModule, start)
