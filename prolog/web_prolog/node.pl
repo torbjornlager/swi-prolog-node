@@ -2036,8 +2036,18 @@ isotope_next_authorized_event(Principal, Pid, Timeout, LimitSpec, Event) :-
 
 
 isotope_poll_authorized_event(Principal, Pid, Timeout, Event) :-
-    authorize_isotope_session_access(Principal, toplevel_poll, Pid),
-    isotope_sequenced(Pid, isotope_poll_event(Pid, Timeout), Event).
+    require_route_access(Principal, toplevel_poll),
+    principal_id(Principal, Owner),
+    catch(( require_isotope_session_owner(Owner, Pid),
+            isotope_sequenced(Pid, isotope_poll_event(Pid, Timeout), Event)
+          ),
+          error(existence_error(isotope_session, Lost), Context),
+          ( node_session:take_retired_down(Owner, Pid, Down)
+          -> isotope_sequenced(Pid, terminal_poll(Down), Event)
+          ;  throw(error(existence_error(isotope_session, Lost), Context))
+          )).
+
+terminal_poll(Event, Event).
 
 
 isotope_stop_authorized_event(Principal, Pid, Event) :-

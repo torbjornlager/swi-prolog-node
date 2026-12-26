@@ -6778,6 +6778,44 @@ test(isotope_call_after_unpolled_output_gets_its_own_answer,
             catch(kill_isotope_session(Pid), _, true)
         )).
 
+test(isotope_idle_cleanup_without_poll) :-
+    with_node_server_options([idle_limit(0.2), timeout(1)], URI,
+        ( format(atom(URL), '~w/toplevel_spawn', [URI]),
+          read_json_post(URL, _{options:"[]"}, Spawn),
+          node:isotope_session_queue(Spawn.pid, Queue),
+          node_session:session_pid_key(Spawn.pid, Key),
+          node_session:isotope_session_owner(Key, Owner),
+          call_with_time_limit(3,
+              ( repeat, sleep(0.02),
+                \+ node_session:isotope_loaded_text(Key, _), !
+              )),
+          assertion(\+ node_session:isotope_session(Key, _)),
+          assertion(\+ node_session:isotope_session_owner(Key, _)),
+          assertion(\+ catch(message_queue_property(Queue, size(_)),
+                             error(existence_error(message_queue, _), _), fail)),
+          assertion(\+ node_session:take_retired_down(other(Owner), Key, _)),
+          once(node_session:take_retired_down(Owner, Key, down(Key, Key, true))),
+          assertion(\+ node_session:take_retired_down(Owner, Key, _))
+        )).
+
+test(isotope_expired_down_not_delivered) :-
+    get_time(Now), Old is Now - 3601,
+    setup_call_cleanup(
+        assertz(node_session:isotope_session_ended(expired_test, owner, Old, pending(true)), Ref),
+        assertion(\+ node_session:take_retired_down(owner, expired_test, _)),
+        erase(Ref)).
+
+test(isotope_idle_while_poll_waits) :-
+    with_node_server_options([idle_limit(0.3), timeout(2)], URI,
+        ( format(atom(URL), '~w/toplevel_spawn', [URI]),
+          read_json_post(URL, _{options:"[]"}, Spawn),
+          format(atom(Poll), '~w/toplevel_poll?pid=~w&timeout=2&format=json',
+                 [URI, Spawn.pid]),
+          read_json_answer(Poll, Reply),
+          assertion(Reply.type == "down"),
+          assertion(Reply.pid == Spawn.pid)
+        )).
+
 test(isotope_idle_limit_emits_down_and_reclaims_session,
      true((Type == "down", PID == Pid, Reason == "true", SessionGone == true))) :-
     with_node_server_options([time_limit(2), idle_limit(0.05), timeout(1)], URI,

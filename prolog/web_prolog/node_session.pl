@@ -14,6 +14,7 @@
     with_isotope_session_public_execution_profile/2,
     cleanup_isotope_session/1,
     isotope_session_queue/2,
+    take_retired_down/3,
     require_isotope_session_owner/2,
     ensure_isotope_ready/3,
     wait_for_session_event/4,
@@ -57,7 +58,7 @@ Session lifecycle and queue/message normalization for node ISOTOPE endpoints.
 :- dynamic isotope_session_namespace/2.
 :- dynamic isotope_session_namespace_port/2.
 :- dynamic isotope_session_owner/2.
-:- dynamic isotope_session_ended/3.      % SessionPid, OwnerId, EndedAt
+:- dynamic isotope_session_ended/4.      % SessionPid, OwnerId, EndedAt, Delivery
 :- dynamic isotope_session_trace/1.
 :- dynamic chart_inspection/1.
 :- dynamic isotope_ready/1.
@@ -108,24 +109,19 @@ clear_isotope_prompt(Pid0) :-
 actors:hook_terminal_stream(Queue) :- node_session:isotope_session(_, Queue).
 
 
-%  Notify an HTTP ISOTOPE queue when a session ends by itself (notably after
-%  idle_limit/1), and release its capacity immediately. The queue/ownership
-%  rows remain just long enough for the client to retrieve the `down` event;
-%  session_message_event/3 then performs the full cleanup. Explicit
-%  administrative halt cleans the rows before the asynchronous stop arrives.
+% Retire even when the browser never returns for the final poll.
 actors:hook_stop(Pid0) :-
     session_pid_key(Pid0, Pid),
     retractall(chart_inspection(Pid)),
-    isotope_session(Pid, Queue),
+    isotope_session(Pid, _),
     clear_isotope_prompt(Pid),
     (   actors:exit_reason(Pid0, Reason0)
     ->  Reason = Reason0
     ;   Reason = true
     ),
-    catch(thread_send_message(Queue, down(Pid, Pid, Reason)), _, true),
     notify_isotope_abort_waiters(Pid, down(Pid, Pid, Reason)),
     ignore(catch(finish_activity(isotope_session, Pid, Reason), _, true)),
-    forget_isotope_session_owner(Pid).
+    cleanup_isotope_session(Pid, pending(Reason)).
 
 
 %!  rewrite_isotope_goal(+Goal0, -Goal) is det.
@@ -192,7 +188,7 @@ register_isotope_session(Pid, InitialLoadText0, Profile, OwnerId) :-
     assertz(isotope_session(SessionPid, Queue)),
     assertz(isotope_loaded_text(SessionPid, InitialLoadText)),
     with_mutex(isotope_session_ownership,
-        ( retractall(isotope_session_ended(SessionPid, _, _)),
+        ( retractall(isotope_session_ended(SessionPid, _, _, _)),
           assertz(isotope_session_owner(SessionPid, OwnerId)) )),
     remember_isotope_session_profile(SessionPid, Profile).
 
@@ -291,24 +287,31 @@ with_isotope_session_public_execution_profile(Pid0, Goal) :-
 :- multifile hook_session_cleanup/1.
 
 cleanup_isotope_session(Pid) :-
+    cleanup_isotope_session(Pid, consumed).
+
+cleanup_isotope_session(Pid, Delivery) :-
     session_pid_key(Pid, SessionPid),
     with_mutex(actors_registry,
         (close_http_session_namespace(SessionPid),
          retractall(isotope_session_namespace(SessionPid, _)),
          retractall(isotope_session_namespace_port(SessionPid, _)))),
-    reset_isotope_session(SessionPid).
+    reset_isotope_session(SessionPid, Delivery).
 
 % Queue/bookkeeping replacement does not end the namespace.
 reset_isotope_session(SessionPid) :-
+    reset_isotope_session(SessionPid, consumed).
+
+reset_isotope_session(SessionPid, Delivery) :-
     ignore(catch(finish_activity(isotope_session, SessionPid, cleanup),
                  _, true)),
-    with_mutex(isotope_event_waiters, retire_isotope_queue(SessionPid)),
-    retractall(isotope_loaded_text(SessionPid, _)),
-    retractall(isotope_session_profile(SessionPid, _)),
+    % Publish before destroying the queue wakes a blocked poll.
     % A former owner must see either the live session or its retirement record.
     with_mutex(isotope_session_ownership,
         forall(retract(isotope_session_owner(SessionPid, OwnerId)),
-               remember_ended_session(SessionPid, OwnerId))),
+               remember_ended_session(SessionPid, OwnerId, Delivery))),
+    with_mutex(isotope_event_waiters, retire_isotope_queue(SessionPid)),
+    retractall(isotope_loaded_text(SessionPid, _)),
+    retractall(isotope_session_profile(SessionPid, _)),
     retractall(isotope_session_trace(SessionPid)),
     retractall(chart_inspection(SessionPid)),
     retractall(isotope_ready(SessionPid)),
@@ -370,7 +373,7 @@ require_isotope_session_owner(PrincipalId, Pid) :-
 check_isotope_session_owner(PrincipalId, SessionPid) :-
     (   isotope_session_owner(SessionPid, PrincipalId)
     ->  true
-    ;   isotope_session_ended(SessionPid, PrincipalId, _)
+    ;   isotope_session_ended(SessionPid, PrincipalId, _, _)
     ->  %  Only the former owner learns that the session has ended; any
         %  other principal gets the ordinary authorization error.
         throw(error(existence_error(isotope_session, SessionPid),
@@ -802,23 +805,35 @@ pid_string(Pid, PidString) :-
     term_string(Pid, PidString).
 
 
-%!  remember_ended_session(+SessionPid, +OwnerId) is det.
+% Only a poll by the former owner can consume this notification.
+% Check age here too, since an idle node may have no further retirements.
+take_retired_down(Owner, Pid, down(Key, Key, Reason)) :-
+    session_pid_key(Pid, Key),
+    with_mutex(isotope_session_ownership,
+        ( get_time(Now),
+          isotope_session_ended(Key, Owner, At, pending(Reason)),
+          Now - At < 3600,
+          retract(isotope_session_ended(Key, Owner, At, pending(Reason))),
+          assertz(isotope_session_ended(Key, Owner, At, consumed))
+        )).
+
+%!  remember_ended_session(+SessionPid, +OwnerId, +Delivery) is det.
 %
 %   Keep a bounded record of recently ended sessions so that their owner
 %   receives a distinct `session_lost` error rather than an authorization
 %   error.  Registration clears older records for a recycled PID.
-remember_ended_session(SessionPid, OwnerId) :-
+remember_ended_session(SessionPid, OwnerId, Delivery) :-
     get_time(Now),
-    assertz(isotope_session_ended(SessionPid, OwnerId, Now)),
+    assertz(isotope_session_ended(SessionPid, OwnerId, Now, Delivery)),
     prune_ended_sessions(Now).
 
 prune_ended_sessions(Now) :-
     Cutoff is Now - 3600,
-    forall(( isotope_session_ended(P, O, At), At < Cutoff ),
-           retractall(isotope_session_ended(P, O, At))),
-    (   aggregate_all(count, isotope_session_ended(_, _, _), N),
+    forall(( isotope_session_ended(P, O, At, _), At < Cutoff ),
+           retractall(isotope_session_ended(P, O, At, _))),
+    (   aggregate_all(count, isotope_session_ended(_, _, _, _), N),
         N > 10000
-    ->  forall(( limit(1000, isotope_session_ended(P, O, At)) ),
-               retractall(isotope_session_ended(P, O, At)))
+    ->  forall(( limit(1000, isotope_session_ended(P, O, At, _)) ),
+               retractall(isotope_session_ended(P, O, At, _)))
     ;   true
     ).
