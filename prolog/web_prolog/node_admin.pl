@@ -3,6 +3,7 @@
     node_admin_config_page/1,
     node_admin_principals_page/1,
     node_admin_runtime_page/1,
+    node_admin_activity_page/1,
     node_admin_metrics_page/1,
     node_admin_reclaim_page/1,
     node_admin_maintenance_page/1,
@@ -107,6 +108,7 @@ as startup configuration across node restarts.
     log_event/1,
     current_activity_info/3,
     current_node_log_runtime/1,
+    current_node_log_snapshot/1,
     current_log_capacity/1,
     current_log_retention_seconds/1
 ]).
@@ -168,6 +170,17 @@ node_admin_principals_page(Request) :-
             admin_principals_response(Request)
         )
     ).
+
+
+% Fetch only on demand. A snapshot keeps pages stable as the log rolls.
+node_admin_activity_page(Request) :-
+    with_node_request_context(Request,
+        node_admin_reply(admin_activity_response(Request))).
+
+admin_activity_response(Request, JSON) :-
+    require_admin_principal(Request),
+    format('Cache-Control: no-store~n'),
+    current_node_log_snapshot(JSON).
 
 
 %!  node_admin_runtime_page(+Request) is det.

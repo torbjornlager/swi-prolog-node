@@ -8,6 +8,7 @@
     current_activity_info/3,
     current_activity_infos/2,
     current_node_log_runtime/1,
+    current_node_log_snapshot/1,
     current_log_capacity/1,
     current_log_retention_seconds/1
 ]).
@@ -157,6 +158,23 @@ current_activity_infos(Kind, Infos) :-
         node_log,
         current_activity_infos_locked(Scope, Kind, Infos)
     ).
+
+
+%!  current_node_log_snapshot(-Snapshot) is det.
+%
+%   Copy only the current node's retained rows under the writer lock.
+%   Use the same public event representation as Runtime.
+current_node_log_snapshot(json{events:Events, capacity:Capacity,
+                               retention_seconds:Seconds}) :-
+    log_scope(Scope),
+    current_log_capacity(Capacity),
+    current_log_retention_seconds(Seconds),
+    with_mutex(node_log,
+        ( prune_scope_locked(Scope),
+          findall(Row, node_log_event(Scope, _, Row), Rows)
+        )),
+    reverse(Rows, NewestFirst),
+    maplist(public_event_dict, NewestFirst, Events).
 
 
 %!  current_node_log_runtime(-JSON) is det.

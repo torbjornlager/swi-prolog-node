@@ -2137,6 +2137,21 @@ test(admin_principals_update_only_target_node,
                 DeniedData = DeniedJSON.get(data)
             ))).
 
+test(admin_activity_snapshot) :-
+    alice_full_principal_option(AlicePolicy),
+    with_node_server_options([auth(private), owner("owner"), AlicePolicy], URI,
+        ( atom_concat(URI, '/admin/activity', URL),
+          principal_headers("alice", AliceHeaders),
+          read_json_status_headers(URL, AliceHeaders, Status, _),
+          assertion(Status == 403),
+          principal_headers("owner", OwnerHeaders),
+          read_json_status_headers(URL, OwnerHeaders, OK, JSON),
+          assertion(OK == 200),
+          assertion(is_list(JSON.events)),
+          assertion(integer(JSON.capacity)),
+          assertion(integer(JSON.retention_seconds))
+        )).
+
 test(admin_metrics_requires_admin) :-
     alice_full_principal_option(AlicePolicy),
     with_node_server_options([auth(private), owner("owner"), AlicePolicy], URI,
