@@ -5,6 +5,7 @@
      spawn_with_name/4,      % :Goal, -Pid, +SpawnOptions, +WrapperOptions
      validate_spawn_options/2, % +Options, +Scope (runtime composition API)
      validate_spawn_wrapper_options/4, % +Options, +Scope, +PI, +ExtraSpecs
+     actor_admission_counts/2, % -Live, -Reserved (process-wide)
      actors/1,               % -List of actors
      self/1,                 % -Pid
      monitor/2,              % +Pid, -Ref
@@ -784,6 +785,15 @@ install_preconfigured_monitor(Pid, Options) :-
     assertz(monitor(Target, Pid, Ref)).
 install_preconfigured_monitor(_, _).
 
+% Read both counts at the same database generation without taking the
+% admission mutex while sampling the dashboard.
+actor_admission_counts(Live, Reserved) :-
+    snapshot(admission_counts(Live, Reserved)).
+
+admission_counts(Live, Reserved) :-
+    aggregate_all(count, pid_thread(_, _), Live),
+    aggregate_all(count, spawn_reservation(_), Reserved).
+
 %!  admit_local_spawn(+LocalPid, +Options) is det.
 %
 %   Spawn-admission control with reservation: the distribution/node layer
@@ -800,8 +810,7 @@ install_preconfigured_monitor(_, _).
 %   clause ⇒ unbounded, the stand-alone default.
 admit_local_spawn(LocalPid, Options) :-
     with_mutex(actors_spawn_admission,
-        (   aggregate_all(count, pid_thread(_, _), Live),
-            aggregate_all(count, spawn_reservation(_), Reserved),
+        (   admission_counts(Live, Reserved),
             Count is Live + Reserved,
             forall(hook_admit_spawn(Count, Options), true),
             forall(hook_admit_spawn(LocalPid, Count, Options), true),

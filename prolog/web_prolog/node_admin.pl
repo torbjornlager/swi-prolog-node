@@ -110,7 +110,9 @@ as startup configuration across node restarts.
     current_log_capacity/1,
     current_log_retention_seconds/1
 ]).
-:- use_module(node_interaction_log, [log_interaction_request/2]).
+:- use_module(actors, [actor_admission_counts/2]).
+:- use_module(node_engine, [current_cache_entries/1]).
+:- use_module(node_interaction_log, [log_interaction_request/2, current_interaction_log_file/1]).
 :- use_module(node_doctor, [node_doctor_report/2]).
 :- use_module(node_sandbox, [sandbox_mode/1, normalize_sandbox_mode/2]).
 :- use_module(node_session, [
@@ -185,6 +187,7 @@ node_admin_metrics_page(Request) :-
             ( require_admin_principal(Request),
               node_metrics_text(Text),
               format('Cache-Control: no-store~nContent-type: text/plain; version=0.0.4; charset=UTF-8~n~n~s', [Text]),
+              admin_usage_metrics,
               ( catch(process_rss_bytes(Bytes), _, fail)
               -> format('# HELP web_prolog_process_resident_bytes Resident memory of the node process.~n', []),
                  format('# TYPE web_prolog_process_resident_bytes gauge~nweb_prolog_process_resident_bytes ~d~n', [Bytes])
@@ -194,6 +197,26 @@ node_admin_metrics_page(Request) :-
             ( admin_error_reply(Error, Status, JSON),
               reply_json_dict(JSON, [status(Status)]) )
         )).
+
+% Only the authenticated Admin response includes these process and node
+% readings. File names and principal identifiers never enter the series.
+admin_usage_metrics :-
+    actor_admission_counts(Live, Reserved),
+    current_cache_entries(Entries),
+    current_runtime_cache_size(Size),
+    config_ceiling(max_interaction_log_bytes, Rotation),
+    usage_gauge(actors_live, Live),
+    usage_gauge(actors_reserved, Reserved),
+    usage_gauge(cache_entries, Entries),
+    usage_gauge(limit_cache_entries, Size),
+    usage_gauge(limit_log_bytes, Rotation),
+    (   catch((current_interaction_log_file(File), size_file(File, Bytes)), _, fail)
+    ->  usage_gauge(log_bytes, Bytes)
+    ;   true
+    ).
+
+usage_gauge(Name, Value) :-
+    format('# TYPE web_prolog_~w gauge~nweb_prolog_~w ~d~n', [Name, Name, Value]).
 
 % RSS is optional. Thread stack usage is not a substitute for process RSS.
 process_rss_bytes(Bytes) :-

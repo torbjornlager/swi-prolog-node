@@ -4,6 +4,7 @@
     compute_answer/7,
     compute_answer/8,
     cache/3,
+    current_cache_entries/1,
     clear_cache/0,
     clear_node_cache/1
 ]).
@@ -184,6 +185,10 @@ cache_key(GoalId, node_cache(NodeKey, ScopedGoalId)) :-
     node_cache_key(NodeKey),
     (current_query_owner(Owner)->ScopedGoalId=owned(Owner,GoalId);ScopedGoalId=GoalId).
 
+
+current_cache_entries(Count) :-
+    node_cache_key(Key),
+    aggregate_all(count, cache(node_cache(Key, _), _, _), Count).
 
 node_cache_key(NodeKey) :-
     (   current_node_port(Port)
