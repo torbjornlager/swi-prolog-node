@@ -1,4 +1,4 @@
-:- module(text_config, [text_double_quotes/1, configure_text_module/1, request_language/2, with_language/2]).
+:- module(text_config, [text_double_quotes/1, configure_text_module/1, request_language/2, request_language/3, with_language/2]).
 
 /** <module> Portable language text configuration
 
@@ -24,11 +24,17 @@ select_text_configuration :-
 :- meta_predicate with_language(+,0).
 
 request_language(Request, Language) :-
+    request_language(Request, [portable,swi], Language).
+
+% An unspecified language selects the first allowed reader.
+request_language(Request, Allowed, Language) :-
     ( ( memberchk(x_web_prolog_language(Value), Request)
       ; memberchk(search(Params), Request), memberchk(language=Value, Params) )
     -> ( memberchk(Value,[portable,swi]) -> Language = Value
        ; domain_error(web_prolog_language, Value) )
-    ; Language = portable ).
+    ; Allowed = [Language|_] ),
+    ( memberchk(Language, Allowed) -> true
+    ; permission_error(use, web_prolog_language, Language) ).
 
 with_language(portable, Goal) :- call(Goal).
 with_language(swi, Goal) :-

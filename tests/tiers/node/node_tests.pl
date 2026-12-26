@@ -821,6 +821,25 @@ rp(right).
 
 :- begin_tests(node).
 
+test(language_policy_default) :-
+    text_config:request_language([], [portable,swi], portable),
+    text_config:request_language([], [portable], portable),
+    text_config:request_language([], [swi], swi).
+
+test(language_policy_selection) :-
+    text_config:request_language([search([language=swi])], [portable,swi], swi),
+    text_config:request_language([x_web_prolog_language(portable)], [portable], portable).
+
+test(language_policy_disabled,
+     [forall(member(Selected-Allowed,[swi-portable,portable-swi])),
+      throws(error(permission_error(use,web_prolog_language,Selected),_))]) :-
+    text_config:request_language([search([language=Selected])], [Allowed], _).
+
+test(language_policy_invalid,
+     [throws(error(domain_error(web_prolog_language,other),_))]) :-
+    text_config:request_language([x_web_prolog_language(other)], [portable,swi], _).
+
+
 % Synthetic timestamps keep exact expiry boundaries independent of sleeps.
 log_test_append(Scope, Time, Capacity) :-
     with_mutex(node_log,

@@ -313,9 +313,16 @@ node_controller_root_1 :-
 
 
 with_request_node_context(Request, Goal) :-
-    text_config:request_language(Request, Language),
-    text_config:with_language(Language,
-        node:with_node_request_context(Request, with_http_identity(Request, Goal))).
+    with_node_request_context(Request, with_request_language(Request, Goal)).
+
+:- meta_predicate with_request_language(+, 0).
+
+with_request_language(Request, Goal) :-
+    node_runtime_state:current_node_languages(Allowed),
+    catch(text_config:request_language(Request, Allowed, Language),
+          error(permission_error(use,web_prolog_language,_),_),
+          throw(http_reply(forbidden('Language disabled by node policy')))),
+    text_config:with_language(Language, node:with_http_identity(Request, Goal)).
 
 %!  shared_db(-Source:string) is det.
 %
@@ -954,6 +961,7 @@ isobase_event(Principal, GoalAtom, TemplateAtom0, Offset, Limit, Format, LoadTex
 %     - cache_ttl(+Seconds)
 %     - max_inflight_calls(+Count)
 %     - max_sessions_per_principal(+Count)
+%     - languages(+Policy)           % both (default), portable or swi
 %     - max_ws_actors_per_principal(+Count)
 %     - max_term_text_bytes(+Bytes)
 %     - max_load_text_bytes(+Bytes)
@@ -996,7 +1004,10 @@ node(Port, Options0) :-
     canonical_peer_tokens(PeerTokens0, PeerTokens),
     extract_plain_option(actor_trace_peer, none, PeerOptions, TracePeer, OtherOptions),
     must_be(atom, TracePeer),
-    extract_lifetime_options(OtherOptions, LifetimeOptions, LifetimeSettings),
+    extract_plain_option(languages, both, OtherOptions, Policy, LanguageOptions),
+    must_be(oneof([both,portable,swi]), Policy),
+    ( Policy == both -> Languages = [portable,swi] ; Languages = [Policy] ),
+    extract_lifetime_options(LanguageOptions, LifetimeOptions, LifetimeSettings),
     extract_resource_ceiling(max_actor_stack_bytes, LifetimeOptions, MaxActorStackBytes, Options1),
     extract_resource_ceiling(max_call_inferences, Options1, MaxCallInferences, Options2),
     extract_resource_ceiling(max_actors, Options2, MaxActors, Options3),
@@ -1077,6 +1088,7 @@ node(Port, Options0) :-
     server_url(Port, URL),
     shared_db_runtime_module(Port, SharedDBModule),
     Runtime0 = node_runtime{
+        studio_languages:Languages,
         url:URL,
         shared_db_source:SharedDB,
         shared_db_module:SharedDBModule,
@@ -1666,10 +1678,11 @@ node_info_page_1(Request) :-
       node_builtin_policy:builtin_family_enabled(actor, statechart)
     -> Inspection = true ; Inspection = false ),
     ( memberchk(Profile, [workbench,actor]) -> SessionEvents = true ; SessionEvents = false ),
+    node_runtime_state:current_node_languages(Languages),
     Info = json{
         statechart_inspection:Inspection,
         session_actor_events:SessionEvents,
-        studio_languages:[portable,swi],
+        studio_languages:Languages,
         self_url:SelfURL,
         implementation:Implementation,
         version:Version,

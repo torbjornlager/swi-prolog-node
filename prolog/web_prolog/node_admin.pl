@@ -541,6 +541,7 @@ relation_pattern_text(Pattern0, Text) :-
 
 
 current_admin_config(json{
+    studio_languages:Languages,
     self_url:SelfURL,
     profile:Profile,
     auth:Auth,
@@ -582,6 +583,7 @@ current_admin_config(json{
     current_max_ws_actors_per_principal(MaxWSActorsPerPrincipal),
     current_max_term_text_bytes(MaxTermTextBytes),
     current_max_load_text_bytes(MaxLoadTextBytes),
+    node_runtime_state:current_node_languages(Languages),
     current_max_ws_frame_bytes(MaxWSFrameBytes),
     current_max_admin_json_bytes(MaxAdminJSONBytes),
     current_rate_window_seconds(RateWindowSeconds),

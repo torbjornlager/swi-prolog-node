@@ -267,7 +267,9 @@ ws_handler_open(Request, NodePort) :-
                   ws_require_allowed_origin(Request),
                   ws_principal(Request, Principal0),
                   node_session_events:peer_principal(Request, Principal0, Principal),
-                  require_route_access(Principal, ws)
+                  require_route_access(Principal, ws),
+                  node_runtime_state:current_node_languages(Allowed),
+                  text_config:request_language(Request, Allowed, Language)
               ),
               Error,
               true)
@@ -276,7 +278,6 @@ ws_handler_open(Request, NodePort) :-
     ->  request_client_meta(Request, Principal, ClientMeta),
         peer_answer_terms(Request, AnswerTerms),
         option(input(Input), Request, none),
-        text_config:request_language(Request, Language),
         http_upgrade_to_websocket(
             ws_language_main(Language, NodePort, Principal, ClientMeta, AnswerTerms, Input),
             [subprotocols(['web-prolog-sync-spawn-swi-text-1','web-prolog-sync-spawn-v1','web-prolog-sync-v1'])],

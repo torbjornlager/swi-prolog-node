@@ -1,5 +1,6 @@
 :- module(node_runtime_state, [
     register_node_runtime/2,
+    current_node_languages/1,
     node_request_port/2,
     with_node_request_context/2,
     with_node_port_context/2,
@@ -20,6 +21,11 @@ requests.
 */
 
 :- use_module(library(error)).
+
+current_node_languages(Languages) :-
+    ( current_node_value(studio_languages, Configured)
+    -> Languages = Configured
+    ;  Languages = [portable,swi] ).
 
 :- dynamic node_runtime/2.
 :- dynamic node_maintenance/1.            % Port (present ⇒ draining)
