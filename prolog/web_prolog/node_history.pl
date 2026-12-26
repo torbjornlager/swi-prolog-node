@@ -1,4 +1,4 @@
-:- module(node_history, [record_history/2, history_snapshot/2, history_status/2]).
+:- module(node_history, [record_history/2, record_history/3, utc_timestamp/2, history_snapshot/2, history_status/2]).
 
 /** <module> Optional per-port history of request and Admin outcomes
 
@@ -24,10 +24,14 @@ history_status(Scope, json{enabled:Enabled, write_failures:Count, city_lookup:Ci
     ( missed(Scope, N) -> Count = N ; Count = 0 ).
 
 record_history(Scope, Event) :-
+    get_time(Time),
+    record_history(Scope, Event, Time).
+
+record_history(Scope, Event, Time) :-
     ( history_file(Scope, File),
       get_dict(event_type, Event, Type),
       memberchk(Type, [request,admin,"request","admin"])
-    -> ( catch(write_record(File, Event), _, fail) -> true
+    -> ( catch(write_record(File, Event, Time), _, fail) -> true
        ; with_mutex(activity_history,
              ( (retract(missed(Scope, N)) -> true ; N=0),
                Next is N+1, assertz(missed(Scope, Next)) ))
@@ -46,10 +50,12 @@ field(Key, Event, Key-Value) :-
       sub_string(Text, 0, Keep, _, Value)
     ).
 
-write_record(File, Event) :-
-    get_time(Time),
+utc_timestamp(Time, At) :-
     stamp_date_time(Time, UTC, 'UTC'),
-    format_time(string(At), '%FT%TZ', UTC),
+    format_time(string(At), '%FT%TZ', UTC).
+
+write_record(File, Event, Time) :-
+    utc_timestamp(Time, At),
     findall(Pair, field(_, Event, Pair), Fields),
     dict_create(Row, json, [at-At,ts-Time|Fields]),
     with_output_to(string(Line), json_write_dict(current_output, Row, [width(0)])),

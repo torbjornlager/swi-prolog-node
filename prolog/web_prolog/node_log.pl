@@ -91,9 +91,9 @@ log_event(Event0) :-
     log_scope(Scope),
     with_mutex(
         node_log,
-        append_log_event_locked(Scope, Event0)
+        append_log_event_locked(Scope, Event0, Now)
     ),
-    record_history(Scope, Event0).
+    record_history(Scope, Event0, Now).
 
 
 %!  start_activity(+Kind, +Key, +Meta) is det.
@@ -216,6 +216,9 @@ current_node_log_runtime(json{
 
 
 append_log_event_locked(Scope, Event0) :-
+    append_log_event_locked(Scope, Event0, _).
+
+append_log_event_locked(Scope, Event0, Now) :-
     normalize_event_fields(Event0, Event1),
     log_limits(Cutoff, Capacity),
     event_clock(Now, At),
@@ -778,7 +781,7 @@ trim_locked(Scope, Count, Capacity, Kept) :-
 
 event_clock(Now, At) :-
     get_time(Now),
-    format_time(string(At), '%FT%TZ', Now).
+    utc_timestamp(Now, At).
 
 
 current_log_capacity(Capacity) :-

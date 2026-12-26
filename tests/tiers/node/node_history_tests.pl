@@ -3,7 +3,29 @@
 :- use_module(library(filesex)).
 :- use_module(library(plunit)).
 
+:- use_module('../../../prolog/web_prolog/node_log', []).
+
 :- begin_tests(node_history).
+
+test(utc_across_seasons) :-
+    utc_timestamp(1704067200, "2024-01-01T00:00:00Z"),
+    utc_timestamp(1719792000, "2024-07-01T00:00:00Z").
+
+test(same_instant, [setup(fixture(D,O)),cleanup(cleanup(D,O))]) :-
+    Scope = node_port(42),
+    setup_call_cleanup(true,
+        ( Event = _{event_type:request},
+          node_log:append_log_event_locked(Scope, Event, Time),
+          node_log:node_log_event(Scope, _, Memory),
+          record_history(Scope, Event, Time),
+          history_snapshot(Scope, Snapshot),
+          Snapshot.events = [Saved],
+          assertion(Memory.at == Saved.at),
+          assertion(Memory.ts =:= Saved.ts),
+          parse_time(Memory.at, Parsed),
+          assertion(Parsed =:= floor(Time))
+        ), node_log:clear_log_scope(Scope)).
+
 
 fixture(Dir, Old) :-
     (getenv('WP_ACTIVITY_DIR', D) -> Old=some(D) ; Old=none),
