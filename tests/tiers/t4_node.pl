@@ -46,6 +46,7 @@ http_status(URL, Status) :-
 :- use_module('node/uri_options_tests.pl', []).
 :- use_module('node/canonical_node_tests.pl', []).
 :- use_module('node/node_assets_tests.pl', []).
+:- use_module('node/node_history_tests.pl', []).
 :- use_module('node/node_log_viewer_tests.pl', []).
 :- use_module('node/chart_startup_import_tests.pl', []).
 :- use_module('node/sandbox_source_names_tests.pl', []).
@@ -101,7 +102,7 @@ tier_test_units([ actor_retirement_context, format_guard, message_admission, htt
                 supervisor_child_specs,
                 server_promise_cleanup, supervisor_request_cleanup, supervisor_startup, supervisor_restart, supervisor_intensity, supervisor_startup_ownership, supervisor_restart_ownership, worker_scope, worker_ownership_cleanup, node_worker_stacks, zero_poll_accounting,
                 remote_demonitor_races, named_creation, remote_alias_cleanup, remote_named_creation, namespace_teardown,
-                node_assets, node_log_viewer,
+                node_assets, node_log_viewer, node_history,
                 goal_walker,
                 generic_actor_api,
                 actor_remote_exit_failure,

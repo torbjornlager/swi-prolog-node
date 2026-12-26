@@ -64,7 +64,7 @@ Architecture per connection:
 :- use_module(remote_protocol, [prompt_reference_from_wire/2]).
 :- use_module(node_ip_policy, [ip_access_denied/1]).
 :- use_module(node_log, [
-    request_client_meta/3,
+    request_activity_meta/3,
     log_event/1,
     start_activity/3,
     finish_activity/3,
@@ -275,7 +275,7 @@ ws_handler_open(Request, NodePort) :-
               true)
     ),
     (   var(Error)
-    ->  request_client_meta(Request, Principal, ClientMeta),
+    ->  request_activity_meta(Request, Principal, ClientMeta),
         peer_answer_terms(Request, AnswerTerms),
         option(input(Input), Request, none),
         http_upgrade_to_websocket(

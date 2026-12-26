@@ -153,7 +153,7 @@ Design notes:
 ]).
 :- use_module(node_log, [
     clear_log_scope/1,
-    request_client_meta/3,
+    request_activity_meta/3,
     log_event/1
 ]).
 :- use_module(node_interaction_log, [
@@ -1179,7 +1179,7 @@ call_request_log_context(Route0, GoalAtom, TemplateAtom0, Offset, Limit,
 
 
 log_http_request_result(Request, Principal, LogContext0, Result, DurationMs) :-
-    request_client_meta(Request, Principal, ClientMeta),
+    request_activity_meta(Request, Principal, ClientMeta),
     result_log_fields(Result, ResultFields),
     request_log_summary(LogContext0, ResultFields, Summary),
     put_dict(_{

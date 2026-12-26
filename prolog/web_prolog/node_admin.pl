@@ -109,6 +109,7 @@ as startup configuration across node restarts.
     current_activity_info/3,
     current_node_log_runtime/1,
     current_node_log_snapshot/1,
+    current_node_history/1,
     current_log_capacity/1,
     current_log_retention_seconds/1
 ]).
@@ -180,7 +181,9 @@ node_admin_activity_page(Request) :-
 admin_activity_response(Request, JSON) :-
     require_admin_principal(Request),
     format('Cache-Control: no-store~n'),
-    current_node_log_snapshot(JSON).
+    http_parameters(Request, [source(Source, [oneof([memory,history]),default(memory)])]),
+    ( Source == history -> current_node_history(JSON)
+    ; current_node_log_snapshot(JSON) ).
 
 
 %!  node_admin_runtime_page(+Request) is det.

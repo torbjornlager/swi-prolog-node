@@ -1,6 +1,7 @@
 :- module(node_log, [
     clear_log_scope/1,
     request_client_meta/3,
+    request_activity_meta/3,
     log_event/1,
     start_activity/3,
     finish_activity/3,
@@ -9,6 +10,7 @@
     current_activity_infos/2,
     current_node_log_runtime/1,
     current_node_log_snapshot/1,
+    current_node_history/1,
     current_log_capacity/1,
     current_log_retention_seconds/1
 ]).
@@ -20,6 +22,8 @@ node-owner/admin observability.
 */
 
 :- use_module(library(aggregate)).
+:- use_module(node_history).
+:- use_module(node_city).
 :- use_module(library(apply)).
 :- use_module(library(lists)).
 :- use_module(library(settings)).
@@ -57,6 +61,12 @@ clear_log_scope(Scope) :-
     ).
 
 
+% Enrich HTTP and WebSocket requests only, leaving portal analytics alone.
+request_activity_meta(Request, Principal, Meta) :-
+    request_client_meta(Request, Principal, Base),
+    request_location(Request, Location),
+    put_dict(Location, Base, Meta).
+
 %!  request_client_meta(+Request, +Principal, -Meta) is det.
 %
 %   Derive stable logging metadata for one HTTP request / WS upgrade request.
@@ -82,7 +92,8 @@ log_event(Event0) :-
     with_mutex(
         node_log,
         append_log_event_locked(Scope, Event0)
-    ).
+    ),
+    record_history(Scope, Event0).
 
 
 %!  start_activity(+Kind, +Key, +Meta) is det.
@@ -160,13 +171,18 @@ current_activity_infos(Kind, Infos) :-
     ).
 
 
+current_node_history(JSON) :-
+    log_scope(Scope),
+    history_snapshot(Scope, JSON).
+
 %!  current_node_log_snapshot(-Snapshot) is det.
 %
 %   Copy only the current node's retained rows under the writer lock.
 %   Use the same public event representation as Runtime.
-current_node_log_snapshot(json{events:Events, capacity:Capacity,
+current_node_log_snapshot(json{events:Events, history:Status, capacity:Capacity,
                                retention_seconds:Seconds}) :-
     log_scope(Scope),
+    history_status(Scope, Status),
     current_log_capacity(Capacity),
     current_log_retention_seconds(Seconds),
     with_mutex(node_log,
