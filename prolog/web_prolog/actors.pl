@@ -1973,7 +1973,7 @@ default_io_target(Fallback, Fallback).
 % nb_linkarg/3, so backtracking cannot undo an enqueue or a removal.
 defer_message(Msg, Cell) :-
     ( nb_current('$wp_deferred_fifo', Queue) -> true
-    ; nb_setval('$wp_deferred_fifo', fifo([],[],0)),
+    ; nb_setval('$wp_deferred_fifo', fifo([],[],0,none)),
       nb_getval('$wp_deferred_fifo', Queue)
     ),
     arg(2, Queue, Tail),
@@ -1992,7 +1992,7 @@ defer_message(Msg, Cell) :-
 deferred(Msg) :- deferred_message(Msg, _).
 
 deferred_message(Msg, Cell) :-
-    nb_current('$wp_deferred_fifo', fifo(First,_,Limit)),
+    nb_current('$wp_deferred_fifo', fifo(First,_,Limit,_)),
     First \== [],
     deferred_cell(First, Limit, Cell),
     arg(2, Cell, Stored),
@@ -2001,7 +2001,7 @@ deferred_message(Msg, Cell) :-
 deferred_cell(Current, Limit, Cell) :-
     arg(4, Current, Id),
     Id =< Limit,
-    ( pending_cell(Current), Cell = Current
+    ( arg(1, Current, Prev), Prev \== removed, Cell = Current
     ; Id < Limit,
       arg(3, Current, Next),
       Next \== [],
@@ -2048,11 +2048,73 @@ receive(Clauses) :-
 
 receive(Clauses, Options) :-
     thread_self(Mailbox),
-    (   deferred_message(Msg, Ref),
-        once(select_body(Clauses, Msg, Module, Body)),
+    % Always offer the oldest live cell to the normal selector. Only
+    % inspect the pattern after a miss and only if a suffix remains.
+    (   nb_current('$wp_deferred_fifo', fifo(First,Tail,Limit,Proof)),
+        First \== [],
+        (   arg(1, First, Prev), Prev \== removed, Ref = First
+        ;   arg(3, First, Next), Next \== [],
+            (   Clauses = _:Block, nonvar(Block), Block = {Arm},
+                nonvar(Arm), Arm = (Head -> _), compound(Head),
+                ( Head = if(Pattern,_) -> compound(Pattern) ; Pattern = Head )
+            ->  deferred_start(Pattern, Next, Tail, Proof, Start)
+            ;   Start = Next
+            ),
+            deferred_cell(Start, Limit, Ref)
+        ),
+        arg(2, Ref, Stored),
+        duplicate_term(Stored, Msg),
+        select_once(Clauses, Msg, Module, Body),
         consume_deferred(Ref)
     ->  call(Module:Body)
     ;   receive(Mailbox, Clauses, Options)
+    ).
+
+% Commit to the first successful arm for this delivery only. If a
+% nested receive stole it, undo the bindings and try the next cell.
+select_once(Clauses, Msg, Module, Body) :-
+    select_body(Clauses, Msg, Module, Body), !.
+
+% One negative result per FIFO, for the suffix *after* its head. Deletion
+% only shrinks this suffix. Every append has a higher id, even if a nested
+% guard removes the old tail. Use the tail captured at scan entry: the
+% latest enqueue counter also counts packets already consumed. Never store
+% a cell reference, a pattern variable or the result of running a guard.
+deferred_start(Pattern, First, Tail, Proof, Start) :-
+    compound_name_arity(Pattern, F, N),
+    ( arg(1, Pattern, X), (atom(X) ; integer(X)) -> Key = X ; Key = [] ),
+    arg(4, Tail, End),
+    (   Proof = absent(F,N,Key,Bound), End =< Bound
+    ->  fail
+    ;   first_possible(First, End, F, N, Key, Start)
+    ->  true
+    ;   % Only a complete structural miss can publish a proof. A signal
+        % before publication leaves the old proof valid or out of date.
+        % Avoid retaining an arbitrarily large atom or bignum after drain.
+        atom_length(F, Len), Len =< 256,
+        ( Key == [] -> true
+        ; integer(Key) -> between(-9223372036854775808, 9223372036854775807, Key)
+        ; atom_length(Key, KLen), KLen =< 256
+        ),
+        nb_getval('$wp_deferred_fifo', Queue),
+        nb_setarg(4, Queue, absent(F,N,Key,End)),
+        fail
+    ).
+
+% [] denotes an unrestricted first argument. Only inspect the outer
+% functor and a literal atom or integer. Resume the ordinary scan at the
+% first possible match: its guard can change the next selection.
+first_possible(Cell, End, F, N, Key, Start) :-
+    arg(4, Cell, Id), Id =< End,
+    arg(2, Cell, M),
+    (   compound(M),
+        ( compound_name_arity(M, F, N)
+        -> Key \== [], arg(1, M, V), (atom(V) ; integer(V)), V \== Key
+        ;  true
+        )
+    ->  arg(3, Cell, Next), Next \== [],
+        first_possible(Next, End, F, N, Key, Start)
+    ;   Start = Cell
     ).
 
 receive(Mailbox, Clauses, Options) :-
@@ -2080,7 +2142,7 @@ receive_deadline_option(deadline(_)).
 % original position.
 receive_scan(Mailbox, Clauses, GetOptions, Options) :-
     (   receive_message(Mailbox, Msg, GetOptions, Ref)
-    ->  (   once(select_body(Clauses, Msg, Module, Body)),
+    ->  (   select_once(Clauses, Msg, Module, Body),
             consume_deferred(Ref)
         ->  call(Module:Body)
         ;   receive_scan(Mailbox, Clauses, GetOptions, Options)

@@ -2,13 +2,23 @@
 
 Native SWI-Prolog implementation of Web Prolog, extracted from
 [trinity-demonstrator](https://github.com/torbjornlager/trinity-demonstrator).
-The SWI pack is still named `web_prolog` (version 0.2.0). Existing
+The SWI pack is still named `web_prolog` (version 0.2.1). Existing
 `library(web_prolog)`, selective layer imports and `load.pl` remain compatible.
 
 This repository starts with a clean native-package snapshot. Earlier research,
 review documents and investigation logs are not part of its Git ancestry.
 The complete pre-extraction history remains in the original demonstrator and
 in a separately verified private backup. See [provenance](docs/ORIGIN.md).
+
+## Upgrading to 0.2.1
+
+Repeated selective receives can skip saved messages whose structure rules
+out a match. Guards still run for each applicable message. The public API
+and wire protocol are unchanged.
+
+Drain active sessions and start fresh SWI processes for upgrades and
+rollbacks. The [saved queue](docs/ARCHITECTURE.md) changed shape, so
+reloading `actors.pl` in a running process is unsafe.
 
 ## Load and test
 

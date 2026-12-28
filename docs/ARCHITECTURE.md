@@ -72,6 +72,21 @@ It provides:
 
 The public façade is [`actor_api.pl`](../prolog/web_prolog/actor_api.pl).
 
+**Selective receive.** Each actor keeps skipped deliveries in a private FIFO.
+The selector always tries the head first. For a single compound pattern it
+can then skip a suffix that cannot match by functor, arity or a literal
+first argument. The FIFO remembers one such exclusion and the delivery
+number of the tail seen at scan entry. Removing deliveries preserves the
+exclusion. A newer tail or a different key requires a fresh check.
+Every possible match still goes through one-sided matching and any
+applicable guard, even when a previous guard rejected the same message.
+The [FIFO tests](../tests/tiers/deferred_fifo_tests.pl) cover changes made
+by nested receives.
+
+When upgrading from the three-field FIFO, start fresh SWI processes.
+Reloading `actors.pl` in a running actor leaves its existing FIFO in the
+old layout.
+
 The local spawn path is straightforward:
 
 1. `spawn/3` allocates a fresh opaque pid and reserves an admission slot.

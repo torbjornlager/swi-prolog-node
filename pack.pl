@@ -1,5 +1,5 @@
 name(web_prolog).
-version('0.2.0').
+version('0.2.1').
 title('Web Prolog: Erlang-style actors, toplevel query actors, and distributed nodes for SWI-Prolog').
 keywords([actors, concurrency, distribution, pengines, web_prolog]).
 author('Torbjörn Lager', 'torbjorn.lager@gmail.com').
