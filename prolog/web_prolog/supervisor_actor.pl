@@ -473,6 +473,25 @@ ensure_callback_load(Pred, Options0, Options) :-
 % boundary. Public actors deliberately do not inherit a live caller module,
 % so a qualified start goal alone is insufficient: its defining clauses must
 % be copied just as they are for a direct public spawn/3.
+% A remote supervisor receives user:Goal and submitted source in its own
+% private module. Copy its local definitions, including helper predicates,
+% through normal spawn validation. Never import the live supervisor module.
+child_goal_source_options(user:Plain, Module:Plain, Options) :-
+    callable_pi(Plain, 0, PI),
+    execution_source_module(user, Module),
+    Module \== user,
+    local_predicate(Module, PI),
+    predicate_property(Module:Plain, file(File)),
+    !,
+    % Isolation merges the submitted sources into one file. Exclude runtime
+    % preludes, imports and predicates asserted only in the supervisor.
+    findall(Name/Arity,
+            ( current_predicate(Module:Name/Arity),
+              local_predicate(Module, Name/Arity),
+              functor(Head, Name, Arity),
+              predicate_property(Module:Head, file(File))
+            ), PIs),
+    Options = [source_module(Module), src_predicates(PIs)].
 child_goal_source_options(Goal0, Goal, Options) :-
     strip_module(Goal0, SourceModule, Plain),
     (   callable_pi(Plain, 0, PI),

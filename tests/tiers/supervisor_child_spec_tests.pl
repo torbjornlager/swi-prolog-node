@@ -18,6 +18,18 @@ with_supervisor(Specs,Sup,Goal) :-
 
 :- begin_tests(supervisor_child_specs).
 
+test(remote_worker_uses_supervisor_sources) :-
+    self(Parent),
+    Spec = spec(w,user:submitted_worker(Parent),temporary,5,worker),
+    setup_call_cleanup(
+        spawn(supervisor_actor:sup_init([Spec],sup(one_for_one,1,5,[],[])), Sup,
+              [src_text("submitted_worker(P) :- submitted_value(V), send(P, submitted(V))."),
+               src_list([submitted_value(shared)]), monitor(true)]),
+        receive({submitted(Value) -> assertion(Value == shared)},
+                [timeout(2),on_timeout(throw(missing_worker_reply))]),
+        (exit(Sup,true), receive({down(Sup,Sup,_) -> true},
+                                 [timeout(2),on_timeout(throw(missing_supervisor_down))]))).
+
 test(non_list, [throws(error(type_error(list,bad),_))]) :- supervisor_spawn(bad,_).
 test(variable_spec_not_instantiated) :-
     catch(supervisor_spawn([Spec],Pid),Error,true),

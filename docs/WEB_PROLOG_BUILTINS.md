@@ -1151,6 +1151,13 @@ goals remain runtime code: validation does not execute them, fetch source,
 check predicate availability, reserve names, or guarantee startup success.
 Monitor installation, shutdown, and other lifecycle behavior are unchanged.
 
+A remote supervisor can receive a worker start as `user:Goal` with its
+definition in the source submitted to the supervisor. When the supervisor
+has that definition in its private module, the worker gets a copy of the
+predicates from the same submitted program, including helper predicates.
+The public spawn checks apply to the copy. Imported predicates and separate
+runtime preludes are excluded.
+
 Both SWI-WASM runtimes also validate the complete initial child list before
 source preparation or supervisor creation, including recognised nested server
 and supervisor starts. `supervisor_spawn_child/3` validates before sending;
