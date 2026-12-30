@@ -3,6 +3,7 @@
 :- use_module('../../../prolog/web_prolog/actors.pl').
 :- use_module('../../../prolog/web_prolog/distribution.pl', []).
 :- use_module('../../../prolog/web_prolog/node_controller.pl', []).
+:- use_module('../../../prolog/web_prolog/node_lifetime.pl', [with_owner_context/4]).
 :- use_module('../../../prolog/web_prolog/node_execution_context.pl').
 :- use_module('../../../prolog/web_prolog/toplevel_actors.pl').
 :- use_module('../../../prolog/web_prolog/server_actor.pl').
@@ -88,7 +89,60 @@ assert_stopped(Events,Id) :- thread_get_message(Events,stopped(Id),[timeout(1)])
 interrupt_ack :-
     alarm(0.001,throw(named_start_interrupted),A,[]),assertz(fault_alarm(A)),sleep(0.02).
 
+% Drive both state-exit paths with the transport mock. Delivering down here
+% forces the ordering where a one-shot toplevel has already retired when
+% the chart acts on its last success.
+chart_exit(transition) :- statechart_exec:process_states_to_exit([collect]).
+chart_exit(shutdown) :- statechart_runtime:exit_interpreter.
+
+:- meta_predicate with_chart_child(-, -, 0).
+with_chart_child(Pid, Events, Goal) :-
+    with_mock(ok, Name, Pid, Events,
+        ( Pid = _@Node,
+          Owner = principal{id:"chart", capabilities:[execute], unknown:false},
+          with_owner_context(Owner, chart, local,
+            setup_call_cleanup(
+              ( assertz(statechart_actor:configuration([collect])),
+                assertz(statechart_actor:to_be_invoked(collect, toplevel,
+                                                       [name(Name), node(Node)])) ),
+              ( statechart_runtime:with_internal_queue(statechart_runtime:invoke(collect)),
+                statechart_actor:invoked(collect, Pid),
+                call(Goal) ),
+              ( statechart_runtime:clean,
+                distribution:deliver_remote_down_via_controller(Pid, _{reason:"normal"}) )))
+        )).
+
 :- begin_tests(remote_named_creation).
+
+test(retired_toplevel_does_not_abort_state_exit,
+     [forall(member(Path, [transition, shutdown]))]) :-
+    with_chart_child(Pid, Events,
+        ( distribution:deliver_remote_down_via_controller(Pid, _{reason:"true"}),
+          chart_exit(Path),
+          assertion(statechart_actor:configuration([])),
+          assertion(\+ statechart_actor:invoked(_, _)),
+          assertion(\+ thread_get_message(Events, stopped(_), [timeout(0)])),
+          catch(exit(Pid, stop), Error, true),
+          assertion(nonvar(Error)),
+          assertion(Error = error(permission_error(exit, actor, Pid), _)) )).
+
+test(live_toplevel_still_stopped_on_state_exit,
+     [forall(member(Status, [connected, disconnected]))]) :-
+    with_chart_child(Pid, Events,
+        ( Pid = Id@Node,
+          ( Status == disconnected -> distribution:remote_ws_connection_closed(Node) ; true ),
+          chart_exit(transition),
+          thread_get_message(Events, stopped(Id), [timeout(1)]),
+          thread_get_message(Events, kill_command(Command), [timeout(1)]),
+          assertion(Command.reason == stop) )).
+
+test(state_exit_preserves_ownership_denial) :-
+    with_chart_child(Pid, Events,
+        ( Other = principal{id:"other", capabilities:[execute], unknown:false},
+          catch(with_owner_context(Other, other, local, chart_exit(transition)), Error, true),
+          assertion(nonvar(Error)),
+          assertion(Error = error(permission_error(exit, actor, Pid), _)),
+          assertion(\+ thread_get_message(Events, stopped(_), [timeout(0)])) )).
 
 test(occupied_name_sends_no_request,
      [forall(member(Kind,[toplevel,server,supervisor,statechart]))]) :-

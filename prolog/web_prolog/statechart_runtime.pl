@@ -4,6 +4,7 @@
     root_state/1,
     initial_state/2,
     exit_interpreter/0,
+    stop_invocations/1,
     schedule_after_transitions/1,
     cancel_after_transitions/1,
     execute_content/1,
@@ -126,7 +127,7 @@ exit_interpreter([]).
 exit_interpreter([State|States]) :-
     cancel_after_transitions(State),
     forall(statechart_actor:onexit(State, Content), execute_content(Content)),
-    forall(retract(statechart_actor:invoked(State, Pid)), exit(Pid, stop)),
+    stop_invocations(State),
     configuration_delete(State),
     (   is_final(State),
         has_parent(State, Parent),
@@ -134,6 +135,23 @@ exit_interpreter([State|States]) :-
     ->  true
     ;   exit_interpreter(States)
     ).
+
+
+% A one-shot remote child can retire between sending its last answer and
+% the transition that consumes it. Only the interpreter's own spawn records
+% qualify for this cleanup. Never infer retirement from an event payload.
+:- multifile hook_retired_invocation/2.
+
+stop_invocations(State) :-
+    forall(retract(statechart_actor:invoked(State, Pid)),
+           stop_invocation(Pid)).
+
+stop_invocation(Pid) :-
+    catch(exit(Pid, stop), error(permission_error(exit, actor, Pid), Context),
+          (   hook_retired_invocation(Pid, Context)
+          ->  true
+          ;   throw(error(permission_error(exit, actor, Pid), Context))
+          )).
 
 
 %!  schedule_after_transitions(+State) is det.

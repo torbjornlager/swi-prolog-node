@@ -235,6 +235,10 @@ statechart_runtime:hook_check_chart_goal(Module, Goal) :-
     !,
     node_sandbox:sandbox_check_goal_in_module(Profile, Module, Goal).
 
+:- multifile statechart_runtime:hook_retired_invocation/2.
+statechart_runtime:hook_retired_invocation(Pid, Context) :-
+    node_lifetime:retired_remote_invocation(Pid, Context).
+
 
                 /*******************************
                 *       ISOLATION HOOKS        *

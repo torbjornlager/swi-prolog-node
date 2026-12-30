@@ -15,7 +15,7 @@ Run-to-completion event loop and transition processing for the statechart
 actor profile. Model and runtime facts live in `statechart_actor`.
 */
 
-:- use_module(actors, [receive/1, exit/2, send/2]).
+:- use_module(actors, [receive/1, send/2]).
 
 :- use_module(library(sort)).
 :- use_module(library(apply)).
@@ -30,6 +30,7 @@ actor profile. Model and runtime facts live in `statechart_actor`.
     root_state/1,
     initial_state/2,
     exit_interpreter/0,
+    stop_invocations/1,
     schedule_after_transitions/1,
     cancel_after_transitions/1,
     execute_content/1,
@@ -429,7 +430,7 @@ process_states_to_exit([]).
 process_states_to_exit([State|States]) :-
     cancel_after_transitions(State),
     forall(statechart_actor:onexit(State, Content), execute_content(Content)),
-    forall(retract(statechart_actor:invoked(State, Pid)), exit(Pid, stop)),
+    stop_invocations(State),
     configuration_delete(State),
     process_states_to_exit(States).
 

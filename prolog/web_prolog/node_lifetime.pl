@@ -1,6 +1,7 @@
 :- module(node_lifetime, [
     with_owner_context/4, with_connection_spawn/1, wrap_actor_context/3,
     check_spawn/1, check_exit/1, check_monitor/1,
+    retired_remote_invocation/2,
     remember_remote/1, remember_route/1, reclaim_lineage/1, check_term/1,
     admit_actor/2, sample_actor_cpu/1, forget_actor/1, deliver_message/3, message_consumed/0,
     command_context/2, with_wire_context/4, connection_owns/2,
@@ -23,6 +24,7 @@ on authenticated node transports; browser-supplied lineage is rejected.
 :- use_module(actors, []).
 :- use_module(pid_utils, []).
 :- use_module(distribution, []).
+:- use_module(node_controller, []).
 :- use_module(node_auth, [principal_id/2, principal_has_capability/2]).
 :- use_module(node_execution_context, [current_public_execution_profile/1,
                                       current_public_execution_namespace/1,
@@ -251,11 +253,26 @@ check_exit(Pid) :-
         ->  true
         ;   actors:self(Self), actor_key(Self, Key)
         ->  true
-        ;   throw(error(permission_error(exit, actor, Pid),
-                        context(actors:exit/2, 'target is outside the caller ownership tree')))
+        ;   exit_denial_context(Context),
+            throw(error(permission_error(exit, actor, Pid), Context))
         )
     ;   true
     ).
+
+exit_denial_context(context(actors:exit/2, 'target is outside the caller ownership tree')).
+
+% Only for a successfully spawned invocation. Registration installed both
+% rows before exposing the pid. A disconnect drops routing but retains
+% ownership. Wait for any concurrent down to finish removing both rows.
+retired_remote_invocation(Pid, Context) :-
+    exit_denial_context(Expected),
+    Context == Expected,
+    current_owner_context(ctx(Scope, _, _, false, _)),
+    actor_key(Pid, Key),
+    \+ local_to_scope(Scope, Key),
+    with_mutex(actors_monitor_lifecycle,
+        ( \+ actor_owner(Key, _),
+          \+ node_controller:current_remote_target(Key, _) )).
 
 % Language sends are open; monitors expose only liveness. Raw host aliases
 % must never become actor identities through either operation.
